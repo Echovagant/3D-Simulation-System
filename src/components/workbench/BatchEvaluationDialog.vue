@@ -5,7 +5,7 @@
         <div class="bev-header-text">
           <h3 class="bev-title">批量评测</h3>
           <p class="bev-subtitle">
-            逐任务建会话 → 策略推进 → 销毁会话；支持规则 / LLM 策略与有界并发，结果可导出 JSON / CSV。
+            提交到后端任务执行 → 轮询进度 → 取结果；关掉弹窗任务照常继续，结果可导出 JSON / CSV。
           </p>
         </div>
         <button type="button" class="bev-close" aria-label="关闭" @click="close">×</button>
@@ -200,10 +200,12 @@
                     步决策一次</small>
                 </label>
               </div>
-              <p v-if="!llmAvailable" class="bev-hint">
-                先在后端托管 Key（加密保存，刷新不用重填）并切换到托管模式，LLM 策略才可用。
+              <p v-if="!llmAvailable" class="bev-hint" data-test="llm-unavailable">
+                {{
+                  llmKeyError ||
+                  '先在后端托管 Key（加密保存，刷新不用重填），LLM 策略才可用。'
+                }}
               </p>
-              <p v-else-if="llmStore.hostedError" class="bev-warn">{{ llmStore.hostedError }}</p>
 
               <div class="bev-run-options">
                 <label class="bev-field bev-field-inline">
@@ -278,6 +280,10 @@
                   </template>
                 </span>
               </div>
+
+              <p v-if="evaluation.running" class="bev-hint" data-test="background-hint">
+                任务在后端运行，关掉弹窗不会中断评测。
+              </p>
 
               <p v-if="runError" class="bev-error">{{ runError }}</p>
               <p v-else-if="evaluation.lastRunError" class="bev-error">
@@ -469,24 +475,35 @@
 /**
  * Agent 评测台 · 批量评测弹窗。
  *
- * 只做三件事：编排套件（新建 / 导入导出 / 任务增删改）、选择基线策略并跑、
- * 展示汇总与明细。评测本身在 `services/gym/evaluate.ts`，这里不碰 HTTP。
+ * 编排套件（新建 / 导入导出 / 任务增删改）、选择策略、提交后端任务并轮询，
+ * 展示汇总、明细与导出。HTTP 细节在 `services/api/gymEvaluations.ts`；
+ * 汇总与对比的纯计算仍在 `services/gym/evaluate.ts`。
  *
+ * 任务跑在后端进程里：关掉弹窗只会停掉前端轮询，不会中断评测。
  * 后端不在时只禁用「开始评测」：套件编辑与导入导出是纯本地能力，照常可用。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
   compareGymEvalResults,
-  evaluateTaskSuite,
   serializeGymEvalResultsCsv,
   type GymPolicyComparison,
 } from '@/services/gym/evaluate'
 import { llmCallBudget } from '@/services/gym/llmPolicy'
 import { listGymSessions } from '@/services/api/gymWorkbench'
+import { listLlmKeys } from '@/services/api/llm'
+import { ApiError, isApiUnavailable } from '@/services/api/client'
+import {
+  cancelGymEvaluation,
+  createGymEvaluation,
+  getGymEvaluation,
+  getGymEvaluationResults,
+  type GymEvaluationJob,
+} from '@/services/api/gymEvaluations'
 import {
   useGymEvaluationStore,
   type GymEvalPolicyId,
   type GymTask,
+  type GymTaskSuite,
 } from '@/stores/gymEvaluationStore'
 import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
 import { useLlmStore } from '@/stores/llmStore'
@@ -524,13 +541,10 @@ const comparison = computed(() => {
 const selectedPolicies = ref<GymEvalPolicyId[]>(['constant', 'proportional'])
 /** LLM 每 N 步决策一次（1..20） */
 const decisionInterval = ref(5)
-/** 并发（runner 默认 1，界面默认 2；SQLite 建议 ≤2） */
+/** 并发（后端默认 1，界面默认 2；SQLite 建议 ≤2） */
 const concurrency = ref(2)
-/** 取消请求已发出、等待在途作业收尾 */
+/** 取消请求已发出、等待后端把状态翻成 canceled */
 const canceling = ref(false)
-let abortController: AbortController | null = null
-/** 开跑前的会话数（结束后复查用） */
-const sessionsBefore = ref<number | null>(null)
 const sessionNotice = ref('')
 
 /** 批量评测的会话护栏：≥24 就拒绝开跑（后端上限 32，留余量） */
@@ -539,13 +553,17 @@ const SESSION_GUARD_LIMIT = 24
 const LLM_BATCH_CALL_CAP = 240
 /** 预算卡的 token 估算（一次决策的提示词 + 输出） */
 const LLM_TOKENS_PER_CALL = 600
+/** 轮询间隔（毫秒） */
+const POLL_INTERVAL_MS = 1000
 
-const llmAvailable = computed(
-  () =>
-    llmStore.hostingMode === 'hosted' &&
-    llmStore.hostedAvailable &&
-    llmStore.hostedAnyConfigured,
-)
+/** 后端密钥库里是否至少有一家配了 Key（决定 LLM 策略能不能勾） */
+const llmKeysConfigured = ref(false)
+/** 后端已配置 Key 的厂商 id（提交任务时只指定这些厂商） */
+const llmConfiguredProviderIds = ref<string[]>([])
+/** 查密钥库失败的提示（后端不可达时 LLM 策略按不可用处理） */
+const llmKeyError = ref('')
+
+const llmAvailable = computed(() => llmKeysConfigured.value)
 
 const runCount = computed(
   () => (currentSuite.value?.tasks.length ?? 0) * selectedPolicies.value.length,
@@ -580,12 +598,31 @@ const progressPercent = computed(() => {
 })
 
 onMounted(async () => {
+  // 上一个弹窗关掉时任务还在后端跑：这里只提示，不自动恢复轮询
+  if (evaluation.running) {
+    sessionNotice.value = '上一次批量评测任务仍在后端运行（关掉弹窗不会中断后端任务）。'
+    evaluation.failRun('')
+  }
   evaluation.listSuites()
   evaluation.listRuns()
-  // 托管模式：进弹窗刷新一次 Key 状态，决定 LLM 策略能不能勾
-  if (llmStore.hostingMode === 'hosted') void llmStore.refreshHostedKeys()
   backendOffline.value = !(await workbench.refreshSessions())
   checkingBackend.value = false
+
+  // LLM 可用性只看后端密钥库：至少一家 configured（与本地托管模式无关）
+  try {
+    const keys = await listLlmKeys(llmStore.ownerToken)
+    llmConfiguredProviderIds.value = keys
+      .filter((item) => item.configured)
+      .map((item) => item.providerId)
+    llmKeysConfigured.value = llmConfiguredProviderIds.value.length > 0
+    llmKeyError.value = ''
+  } catch (error) {
+    llmKeysConfigured.value = false
+    llmConfiguredProviderIds.value = []
+    llmKeyError.value = isApiUnavailable(error)
+      ? '后端不可达，暂时无法确认托管 Key'
+      : '读取后端 Key 状态失败，LLM 策略暂不可用'
+  }
 })
 
 const close = (): void => {
@@ -1008,21 +1045,133 @@ const exportResultsCsv = (): void => {
   )
 }
 
-const describeError = (error: unknown): string => {
-  if (error instanceof Error && error.message) return error.message
-  return '批量评测没有跑完'
+/* ---- 后端任务：提交 → 轮询 → 取结果 / 取消 ---- */
+
+interface ActiveJob {
+  jobId: string
+  suite: GymTaskSuite
+  policies: GymEvalPolicyId[]
+  startedAt: number
 }
 
-/** 取消：软取消，等 runner 把在途作业收尾 */
-const cancelEvaluation = (): void => {
-  if (!evaluation.running || canceling.value) return
+/** 正在跟随后端任务（null = 当前没有在跑的任务） */
+let activeJob: ActiveJob | null = null
+/** 下一次轮询的定时器 */
+let pollTimer: number | null = null
+
+const stopPolling = (): void => {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+/** 后端任务失败 / 接口缺失时翻译成能直接显示的话 */
+const describeJobError = (error: unknown): string => {
+  if (isApiUnavailable(error)) {
+    return '后端不可达：批量评测已改为后端任务模式，请确认后端服务已启动'
+  }
+  if (error instanceof ApiError) {
+    if (error.status === 404) {
+      return '后端还没有批量评测任务接口（404）：请升级后端到支持 /api/gym/evaluations 的版本'
+    }
+    return error.message || `请求失败：HTTP ${error.status}`
+  }
+  if (error instanceof Error && error.message) return error.message
+  return '批量评测任务没有跑起来'
+}
+
+/** 把任务进度写进 store（后端只回完成数，不再逐条回传任务名 / 策略） */
+const applyJobProgress = (job: GymEvaluationJob): void => {
+  evaluation.updateProgress({
+    completed: Math.max(0, Math.round(job.done)),
+    total: Math.max(0, Math.round(job.total)),
+    currentTaskName: '',
+    currentPolicyId: null,
+  })
+}
+
+/** 任务结束（succeeded / canceled）：取结果、落库并收尾 */
+const concludeJob = async (job: ActiveJob, status: GymEvaluationJob): Promise<void> => {
+  try {
+    const payload = await getGymEvaluationResults(llmStore.ownerToken, job.jobId)
+    if (activeJob !== job) return
+    evaluation.finishRun({
+      suite: job.suite,
+      policies: job.policies,
+      results: payload.runs,
+      wallClockMs: Date.now() - job.startedAt,
+    })
+    if (status.status === 'canceled') {
+      sessionNotice.value = '评测已取消：后端已停止派发，未开始/中断的作业记为「已取消」。'
+    }
+  } catch (error) {
+    if (activeJob !== job) return
+    const message = describeJobError(error)
+    runError.value = message
+    evaluation.failRun(message)
+  } finally {
+    if (activeJob === job) {
+      activeJob = null
+      stopPolling()
+    }
+  }
+}
+
+/** 轮询一次状态；queued / running 时约 1 秒后再来 */
+const pollJob = async (job: ActiveJob): Promise<void> => {
+  let status: GymEvaluationJob
+  try {
+    status = await getGymEvaluation(llmStore.ownerToken, job.jobId)
+  } catch (error) {
+    if (activeJob !== job) return
+    const message = describeJobError(error)
+    runError.value = message
+    evaluation.failRun(message)
+    activeJob = null
+    stopPolling()
+    return
+  }
+
+  // 弹窗已关闭或换了任务：这次结果作废
+  if (activeJob !== job) return
+  applyJobProgress(status)
+
+  if (status.status === 'succeeded' || status.status === 'canceled') {
+    await concludeJob(job, status)
+    return
+  }
+  if (status.status === 'failed') {
+    const message = status.error?.trim() || '后端评测任务失败'
+    runError.value = message
+    evaluation.failRun(message)
+    activeJob = null
+    stopPolling()
+    return
+  }
+
+  stopPolling()
+  pollTimer = window.setTimeout(() => {
+    void pollJob(job)
+  }, POLL_INTERVAL_MS)
+}
+
+/** 取消：请求后端停止派发；状态翻成 canceled 后照常取结果 */
+const cancelEvaluation = async (): Promise<void> => {
+  const job = activeJob
+  if (!job || canceling.value) return
   canceling.value = true
-  abortController?.abort()
+  try {
+    await cancelGymEvaluation(llmStore.ownerToken, job.jobId)
+  } catch (error) {
+    canceling.value = false
+    runError.value = describeJobError(error)
+  }
 }
 
 const runEvaluation = async (): Promise<void> => {
   const suite = currentSuite.value
-  if (!suite || !canRun.value) return
+  if (!suite || !canRun.value || activeJob) return
 
   runError.value = ''
   sessionNotice.value = ''
@@ -1033,63 +1182,63 @@ const runEvaluation = async (): Promise<void> => {
     runError.value = `当前有 ${before.length} 个 Gym 会话（上限 32）：请先清理到 ${SESSION_GUARD_LIMIT} 个以下再评测`
     return
   }
-  sessionsBefore.value = before?.length ?? null
 
   const policies = [...selectedPolicies.value]
   const usesLlm = policies.includes('llm')
-  const controller = new AbortController()
-  abortController = controller
   canceling.value = false
-  // 每批评测都从零开始记评测通道的 UI 计数（真实额度在后端）
-  if (usesLlm) llmStore.resetEvaluationBudget()
 
   evaluation.beginRun(runCount.value)
   try {
-    const result = await evaluateTaskSuite({
-      suite,
+    const created = await createGymEvaluation(llmStore.ownerToken, {
+      label: suite.name,
+      suite: {
+        id: suite.id,
+        name: suite.name,
+        tasks: suite.tasks.map((task) => ({
+          id: task.id,
+          name: task.name,
+          scene: task.scene,
+          target: { x: task.target.x, z: task.target.z },
+          maxSteps: task.maxSteps,
+          ...(task.params ? { params: task.params } : {}),
+        })),
+      },
       policies,
-      ownerToken: llmStore.ownerToken,
       concurrency: concurrency.value,
-      signal: controller.signal,
       ...(usesLlm
         ? {
             llm: {
               decisionInterval: decisionInterval.value,
-              invoke: llmStore.invokeForEvaluation,
+              // 只在当前厂商确实在后端配了 Key 时指定，否则让后端自己挑
+              ...(llmConfiguredProviderIds.value.includes(llmStore.providerId)
+                ? { providerId: llmStore.providerId, model: llmStore.model }
+                : {}),
             },
           }
         : {}),
-      onProgress: (progress) => evaluation.updateProgress(progress),
     })
-    evaluation.finishRun({
+
+    const job: ActiveJob = {
+      jobId: created.jobId,
       suite,
       policies,
-      results: result.results,
-      wallClockMs: result.wallClockMs,
-    })
-    if (controller.signal.aborted) {
-      sessionNotice.value = '评测已取消：在途作业已收尾，未开始的作业记为「已取消」。'
+      startedAt: Date.now(),
     }
+    activeJob = job
+    await pollJob(job)
   } catch (error) {
-    evaluation.failRun(describeError(error))
-  } finally {
-    abortController = null
-    canceling.value = false
-    // 结束后复查会话数：清理失败会在后端残留会话
-    const after = await listGymSessions(llmStore.ownerToken).catch(() => null)
-    if (after) {
-      const beforeCount = sessionsBefore.value
-      sessionNotice.value = [
-        sessionNotice.value,
-        `评测结束：本 owner 仍有 ${after.length} 个 Gym 会话${
-          beforeCount === null ? '' : `（开始 ${beforeCount} 个）`
-        }。`,
-      ]
-        .filter(Boolean)
-        .join(' ')
-    }
+    evaluation.failRun(describeJobError(error))
+    activeJob = null
+    stopPolling()
   }
 }
+
+onBeforeUnmount(() => {
+  // 关掉弹窗只停前端轮询：后端任务继续跑。
+  // 不在这里改 store 的 running——重新打开时据它提示「任务仍在后端运行」。
+  stopPolling()
+  activeJob = null
+})
 </script>
 
 <style scoped>

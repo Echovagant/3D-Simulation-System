@@ -4,7 +4,7 @@
 > 由 `npm run gen:api-contract` 从 FastAPI 应用生成；
 > CI 用 `npm run verify:api-contract` 校验它与代码一致。
 
-后端版本：0.1.0　端点总数：49
+后端版本：0.1.0　端点总数：53
 
 ## 端点
 
@@ -12,6 +12,10 @@
 
 | 方法 | 路径 | 操作 id | 说明 |
 | --- | --- | --- | --- |
+| `POST` | `/api/gym/evaluations` | `create_gym_evaluation_api_gym_evaluations_post` | 提交一次批量评测 |
+| `GET` | `/api/gym/evaluations/{jobId}` | `get_gym_evaluation_api_gym_evaluations__jobId__get` | 读取一个评测任务的状态 |
+| `POST` | `/api/gym/evaluations/{jobId}/cancel` | `cancel_gym_evaluation_api_gym_evaluations__jobId__cancel_post` | 取消一个评测任务 |
+| `GET` | `/api/gym/evaluations/{jobId}/results` | `get_gym_evaluation_results_api_gym_evaluations__jobId__results_get` | 读取一个评测任务的全部结果 |
 | `GET` | `/api/gym/sessions` | `list_gym_sessions_api_gym_sessions_get` | 列出在场会话 |
 | `POST` | `/api/gym/sessions` | `create_gym_session_api_gym_sessions_post` | 建一个 Gym 会话 |
 | `DELETE` | `/api/gym/sessions/{sessionId}` | `delete_gym_session_api_gym_sessions__sessionId__delete` | 销毁会话 |
@@ -64,6 +68,7 @@
 
 ## 请求体字段
 
+- `POST /api/gym/evaluations`：label、suite*、policies*、concurrency、llm
 - `POST /api/gym/sessions`：scene*、params、agentUuid、target、maxSteps、agents
 - `POST /api/gym/sessions/{sessionId}/step`：forceX、forceZ、actions
 - `POST /api/knowledge/entries`：title*、content*、tags、importance

@@ -3,14 +3,13 @@
  * 批量评测弹窗的冒烟网。
  *
  * 盯用户能看见的状态：空套件提示、离线时禁用运行、在线且有套件时按钮可用、
- * 任务编辑区能开关。评测执行细节由 evaluate.test.ts 锁住，这里不跑网络。
+ * 任务编辑区能开关，以及后端任务模式的「提交 → 轮询 → 取结果 / 取消」。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import BatchEvaluationDialog from './BatchEvaluationDialog.vue'
 import { useGymEvaluationStore } from '@/stores/gymEvaluationStore'
-import { useLlmStore } from '@/stores/llmStore'
 import { summarizeGymEvalResults } from '@/services/gym/evaluate'
 import type { GymEvalRunResult } from '@/stores/gymEvaluationStore'
 
@@ -194,6 +193,16 @@ describe('BatchEvaluationDialog', () => {
 })
 
 describe('BatchEvaluationDialog · LLM 策略与并发', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
   const hostedFetch = (keys: Array<{ providerId: string; configured: boolean }>) =>
     vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), 'http://localhost').pathname
@@ -202,16 +211,7 @@ describe('BatchEvaluationDialog · LLM 策略与并发', () => {
       return jsonResponse({ error: { code: 'http_error', message: `意外路径 ${path}` } }, 500)
     })
 
-  beforeEach(() => {
-    localStorage.clear()
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    vi.restoreAllMocks()
-  })
-
-  it('直连模式：LLM 策略复选框禁用并提示先托管 Key', async () => {
+  it('后端没有托管 Key：LLM 策略复选框禁用并提示先托管 Key', async () => {
     vi.stubGlobal('fetch', hostedFetch([]))
     const pinia = createPinia()
     seedSuite(pinia)
@@ -222,17 +222,16 @@ describe('BatchEvaluationDialog · LLM 策略与并发', () => {
     const checkbox = wrapper.find('[data-test="llm-policy"]')
     expect(checkbox.exists()).toBe(true)
     expect(checkbox.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="llm-unavailable"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('先在后端托管 Key')
 
     wrapper.unmount()
   })
 
-  it('托管模式且预算超 240：开始按钮禁用并给出预算错误', async () => {
+  it('后端有托管 Key 且预算超 240：开始按钮禁用并给出预算错误', async () => {
     vi.stubGlobal('fetch', hostedFetch([{ providerId: 'minimax', configured: true }]))
     const pinia = createPinia()
     setActivePinia(pinia)
-    const llmStore = useLlmStore()
-    await llmStore.setHostingMode('hosted')
 
     // 5 个任务 × maxSteps 300 ÷ N=5 = 300 次调用，超过整批 240 硬上限
     const tasks = Array.from({ length: 5 }, (_, index) => ({
@@ -255,27 +254,6 @@ describe('BatchEvaluationDialog · LLM 策略与并发', () => {
     expect(wrapper.text()).toContain('300 次')
     expect(wrapper.find('[data-test="budget-error"]').exists()).toBe(true)
     expect(wrapper.find('.bev-run-btn').attributes('disabled')).toBeDefined()
-
-    wrapper.unmount()
-  })
-
-  it('运行中显示取消按钮，点击后进入「取消中…」', async () => {
-    vi.stubGlobal('fetch', hostedFetch([]))
-    const pinia = createPinia()
-    seedSuite(pinia)
-    const evaluation = useGymEvaluationStore()
-    evaluation.running = true
-    evaluation.progress = { completed: 0, total: 2, currentTaskName: '任务 1', currentPolicyId: 'constant' }
-
-    const wrapper = mountDialog(pinia)
-    await flushPromises()
-
-    const cancel = wrapper.find('[data-test="cancel-btn"]')
-    expect(cancel.exists()).toBe(true)
-    expect(cancel.text()).toBe('取消')
-    await cancel.trigger('click')
-
-    expect(wrapper.find('[data-test="cancel-btn"]').text()).toBe('取消中…')
 
     wrapper.unmount()
   })
@@ -308,6 +286,209 @@ describe('BatchEvaluationDialog · LLM 策略与并发', () => {
 
     expect(wrapper.text()).toContain('24 个 Gym 会话')
     expect(useGymEvaluationStore().running).toBe(false)
+
+    wrapper.unmount()
+  })
+})
+
+describe('BatchEvaluationDialog · 后端任务模式', () => {
+  const runs: GymEvalRunResult[] = [
+    {
+      taskId: 'task-1',
+      taskName: '任务 1',
+      policyId: 'constant',
+      success: true,
+      steps: 12,
+      totalReward: 2,
+      wallClockMs: 100,
+      finalDistance: 0.3,
+      error: null,
+    },
+    {
+      taskId: 'task-1',
+      taskName: '任务 1',
+      policyId: 'proportional',
+      success: false,
+      steps: 20,
+      totalReward: 1,
+      wallClockMs: 110,
+      finalDistance: 0.8,
+      error: null,
+    },
+  ]
+
+  interface JobFetchOptions {
+    keys?: Array<{ providerId: string; configured: boolean }>
+    statuses?: Array<'queued' | 'running' | 'succeeded' | 'failed' | 'canceled'>
+    runs?: GymEvalRunResult[]
+    failCreateStatus?: number
+  }
+
+  /** 后端任务接口的可脚本化 mock：状态按调用顺序依次返回，最后一个状态会一直重复 */
+  const installJobFetch = (options: JobFetchOptions = {}) => {
+    const statuses = options.statuses ?? ['running', 'succeeded']
+    let statusIndex = 0
+    const calls: Array<{ path: string; method: string; body: Record<string, unknown> | null }> =
+      []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      const method = init?.method ?? 'GET'
+      calls.push({
+        path,
+        method,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+      })
+
+      if (path === '/api/gym/sessions' && method === 'GET') return jsonResponse([])
+      if (path === '/api/llm/keys') {
+        return jsonResponse(options.keys ?? [{ providerId: 'minimax', configured: true }])
+      }
+      if (path === '/api/gym/evaluations' && method === 'POST') {
+        if (options.failCreateStatus) {
+          return jsonResponse(
+            { error: { code: 'not_found', message: '未找到', detail: null } },
+            options.failCreateStatus,
+          )
+        }
+        return jsonResponse({ jobId: 'job-1' }, 202)
+      }
+      if (path === '/api/gym/evaluations/job-1/cancel' && method === 'POST') {
+        return jsonResponse({ jobId: 'job-1', status: 'canceled' }, 202)
+      }
+      if (path === '/api/gym/evaluations/job-1/results') {
+        return jsonResponse({ runs: options.runs ?? [], summary: {} })
+      }
+      if (path === '/api/gym/evaluations/job-1' && method === 'GET') {
+        const status = statuses[Math.min(statusIndex, statuses.length - 1)]
+        statusIndex += 1
+        return jsonResponse({
+          jobId: 'job-1',
+          status,
+          total: 2,
+          done: status === 'running' ? 0 : 2,
+          ...(status === 'failed' ? { error: '后端执行失败' } : {}),
+        })
+      }
+      return jsonResponse({ error: { code: 'http_error', message: `意外路径 ${path}` } }, 500)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return calls
+  }
+
+  /** 假定时器下推进微任务：连续让出若干轮，避免一次 await 不够 */
+  const drainMicrotasks = async (): Promise<void> => {
+    for (let index = 0; index < 6; index += 1) await vi.advanceTimersByTimeAsync(0)
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('提交任务 → 轮询 running → succeeded → 渲染结果', async () => {
+    vi.useFakeTimers()
+    const calls = installJobFetch({ statuses: ['running', 'succeeded'], runs })
+    const pinia = createPinia()
+    seedSuite(pinia)
+
+    const wrapper = mountDialog(pinia)
+    await drainMicrotasks()
+
+    await wrapper.find('.bev-run-btn').trigger('click')
+    await drainMicrotasks()
+
+    // 提交体：套件 / 策略 / 并发原样送出，未选 LLM 时不带 llm 字段
+    const created = calls.find((call) => call.path === '/api/gym/evaluations')
+    expect(created).toBeDefined()
+    expect(created!.method).toBe('POST')
+    expect(created!.body?.policies).toEqual(['constant', 'proportional'])
+    expect(created!.body?.concurrency).toBe(2)
+    expect(created!.body).not.toHaveProperty('llm')
+    expect(created!.body?.suite).toMatchObject({ name: '冒烟套件' })
+
+    // 第一次轮询：running
+    expect(wrapper.text()).toContain('0 / 2')
+    expect(wrapper.find('[data-test="background-hint"]').exists()).toBe(true)
+
+    // 1 秒后第二次轮询：succeeded → 取结果 → 渲染
+    await vi.advanceTimersByTimeAsync(1000)
+    await drainMicrotasks()
+
+    expect(calls.some((call) => call.path === '/api/gym/evaluations/job-1/results')).toBe(true)
+    expect(useGymEvaluationStore().running).toBe(false)
+    expect(wrapper.text()).toContain('策略对比')
+    expect(wrapper.text()).toContain('任务 1')
+
+    wrapper.unmount()
+  })
+
+  it('取消：调用 cancel 端点，轮询到 canceled 后取结果并保留取消行', async () => {
+    vi.useFakeTimers()
+    const calls = installJobFetch({
+      statuses: ['running', 'canceled'],
+      runs: [
+        {
+          taskId: 'task-1',
+          taskName: '任务 1',
+          policyId: 'constant',
+          success: false,
+          steps: 0,
+          totalReward: 0,
+          wallClockMs: 0,
+          finalDistance: null,
+          error: '已取消',
+          canceled: true,
+        },
+      ],
+    })
+    const pinia = createPinia()
+    seedSuite(pinia)
+
+    const wrapper = mountDialog(pinia)
+    await drainMicrotasks()
+
+    await wrapper.find('.bev-run-btn').trigger('click')
+    await drainMicrotasks()
+
+    const cancel = wrapper.find('[data-test="cancel-btn"]')
+    expect(cancel.exists()).toBe(true)
+    await cancel.trigger('click')
+    await drainMicrotasks()
+
+    expect(wrapper.find('[data-test="cancel-btn"]').text()).toBe('取消中…')
+    expect(calls.some((call) => call.path === '/api/gym/evaluations/job-1/cancel')).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await drainMicrotasks()
+
+    expect(calls.some((call) => call.path === '/api/gym/evaluations/job-1/results')).toBe(true)
+    expect(wrapper.find('[data-test="session-notice"]').text()).toContain('评测已取消')
+    expect(wrapper.text()).toContain('已取消')
+    expect(useGymEvaluationStore().running).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('任务接口 404：给出可读降级说明，不白屏', async () => {
+    installJobFetch({ failCreateStatus: 404 })
+    const pinia = createPinia()
+    seedSuite(pinia)
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    await wrapper.find('.bev-run-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('还没有批量评测任务接口')
+    expect(useGymEvaluationStore().running).toBe(false)
+    // 弹窗结构还在：不是白屏
+    expect(wrapper.find('.bev-run-block').exists()).toBe(true)
 
     wrapper.unmount()
   })

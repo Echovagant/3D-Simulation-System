@@ -168,6 +168,53 @@ class SimulationResult(Base):
     )
 
 
+class GymEvaluationJob(Base):
+    """一次 Agent 批量评测任务（任务套件 × 策略）。
+
+    ``request_json`` 存**前端给的原始请求**（suite / policies / concurrency / llm）：
+    服务端不另建一套任务结构，worker 从这一份重建「任务 × 策略」的运行计划。
+    ``done`` 是**已经跑完的 run 数**（含失败与取消），百分比由前端自己算。
+    """
+
+    __tablename__ = "gym_evaluation_jobs"
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_token: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    # queued -> running -> succeeded | failed | canceled
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    request_json: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class GymEvaluationRun(Base):
+    """批量评测里**一次「任务 × 策略」**的明细。
+
+    每次运行一行：``payload_json`` 就是对外返回的 Run 形状（camelCase），
+    结果端点原样读出，不在读的时候重新解释。
+    """
+
+    __tablename__ = "gym_evaluation_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, nullable=False)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("gym_evaluation_jobs.job_id"), nullable=False, index=True
+    )
+    run_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class RenderJob(Base):
     """一次服务端渲染任务（场景 → 视频）。
 

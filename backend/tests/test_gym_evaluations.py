@@ -1,0 +1,460 @@
+"""Agent 评测台的 HTTP 接口、任务状态机与 worker 流转。
+
+**不碰真 Redis**：队列用替身（FakePool）。worker 直接调用
+``run_gym_evaluation``，与批量仿真测试同一套做法。
+"""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import settings
+from app.db import SessionLocal
+from app.services import gym_evaluation_service as svc
+from app.services import gym_service, key_vault
+from app.workers.gym_evaluation import run_gym_evaluation
+
+OWNER = "gym-eval-owner"
+OTHER_OWNER = "gym-eval-other"
+
+SCENE = {
+    "id": "ge1",
+    "name": "评测场景",
+    "objects": [
+        {
+            "uuid": "agent",
+            "type": "sphere",
+            "name": "小球",
+            "position": {"x": 0, "y": 0.5, "z": 0},
+            "rotation": {"x": 0, "y": 0, "z": 0},
+            "scale": {"x": 1, "y": 1, "z": 1},
+            "physics": {"type": "dynamic", "mass": 1},
+        }
+    ],
+}
+
+
+class FakePool:
+    """ARQ 连接池的替身。"""
+
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        self.closed = False
+
+    async def enqueue_job(self, function, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        self.enqueued.append((function, args, kwargs))
+        return "fake-job-id"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def _clear_gym_sessions():
+    """Gym 会话是进程级内存态，别的测试文件会留下会话（上限 32）。
+
+    评测 worker 要建会话，这里每个测试前后清空，避免被别处的残留挤爆。
+    """
+    gym_service._sessions.clear()
+    yield
+    gym_service._sessions.clear()
+
+
+@pytest.fixture
+def fake_queue(monkeypatch: pytest.MonkeyPatch) -> FakePool:
+    pool = FakePool()
+
+    async def _create_pool(settings_, **kwargs):  # noqa: ANN001, ANN003
+        return pool
+
+    monkeypatch.setattr(svc, "create_pool", _create_pool)
+    return pool
+
+
+def _task(
+    task_id: str = "t1",
+    *,
+    target: tuple[float, float] = (5.0, 0.0),
+    max_steps: int = 2,
+) -> dict[str, object]:
+    return {
+        "id": task_id,
+        "name": f"任务 {task_id}",
+        "scene": SCENE,
+        "target": {"x": target[0], "z": target[1]},
+        "maxSteps": max_steps,
+    }
+
+
+def _payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "label": "评测冒烟",
+        "suite": {"id": "suite-1", "name": "套件", "tasks": [_task()]},
+        "policies": ["constant", "proportional"],
+        "concurrency": 1,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _submit(client: TestClient, **overrides: object) -> dict[str, object]:
+    response = client.post(
+        "/api/gym/evaluations", json=_payload(**overrides), headers={"X-Owner-Token": OWNER}
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def _get_status(client: TestClient, job_id: str, owner: str = OWNER) -> dict[str, object]:
+    response = client.get(f"/api/gym/evaluations/{job_id}", headers={"X-Owner-Token": owner})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+# --------------------------------------------------------------------------
+# 提交与校验
+# --------------------------------------------------------------------------
+
+
+def test_submit_returns_202_and_enqueues(client: TestClient, fake_queue: FakePool):
+    body = _submit(client)
+
+    assert body["jobId"]
+    assert fake_queue.enqueued[0][0] == "run_gym_evaluation"
+    assert fake_queue.enqueued[0][1] == (body["jobId"],)
+    assert fake_queue.closed is True
+
+
+def test_submitted_job_is_queued_with_total(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client)["jobId"]
+
+    body = _get_status(client, job_id)
+    assert body["status"] == "queued"
+    assert body["total"] == 2
+    assert body["done"] == 0
+    assert body["label"] == "评测冒烟"
+    assert "createdAt" in body
+
+
+def test_duplicate_policies_are_deduplicated(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client, policies=["constant", "constant"])["jobId"]
+    assert _get_status(client, job_id)["total"] == 1
+
+
+def test_concurrency_is_clamped_to_one_through_four(client: TestClient, fake_queue: FakePool):
+    high = _submit(client, concurrency=99)["jobId"]
+    low = _submit(client, concurrency=0)["jobId"]
+
+    with SessionLocal() as db:
+        assert svc.get_job_any(db, high).request_json["concurrency"] == 4
+        assert svc.get_job_any(db, low).request_json["concurrency"] == 1
+
+
+def test_too_many_runs_are_rejected(client: TestClient, fake_queue: FakePool):
+    tasks = [_task(f"t{index}") for index in range(33)]
+
+    response = client.post(
+        "/api/gym/evaluations",
+        json=_payload(suite={"id": "big", "name": "大套件", "tasks": tasks}),
+        headers={"X-Owner-Token": OWNER},
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "gym_evaluation_invalid_request"
+    assert "66" in body["error"]["message"]
+
+
+def test_empty_tasks_are_rejected(client: TestClient, fake_queue: FakePool):
+    response = client.post(
+        "/api/gym/evaluations",
+        json=_payload(suite={"id": "empty", "name": "空套件", "tasks": []}),
+        headers={"X-Owner-Token": OWNER},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_unknown_policy_is_rejected(client: TestClient, fake_queue: FakePool):
+    response = client.post(
+        "/api/gym/evaluations",
+        json=_payload(policies=["random"]),
+        headers={"X-Owner-Token": OWNER},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_llm_policy_requires_llm_config(client: TestClient, fake_queue: FakePool):
+    response = client.post(
+        "/api/gym/evaluations",
+        json=_payload(policies=["llm"]),
+        headers={"X-Owner-Token": OWNER},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "gym_evaluation_invalid_request"
+
+
+def test_llm_policy_requires_hosted_key(client: TestClient, fake_queue: FakePool):
+    response = client.post(
+        "/api/gym/evaluations",
+        json=_payload(policies=["llm"], llm={"decisionInterval": 5}),
+        headers={"X-Owner-Token": OWNER},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "gym_evaluation_llm_key_missing"
+
+
+def test_llm_policy_with_hosted_key_is_accepted(
+    client: TestClient, fake_queue: FakePool, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(settings, "llm_key_master_key", "unit-test-master-key")
+    with SessionLocal() as db:
+        key_vault.store_key(db, OWNER, "minimax", "sk-api-unit-test")
+
+    job_id = _submit(client, policies=["llm"], llm={"decisionInterval": 5})["jobId"]
+    assert _get_status(client, job_id)["status"] == "queued"
+
+
+def test_queue_unavailable_returns_503(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    async def _boom(settings_, **kwargs):  # noqa: ANN001, ANN003
+        raise ConnectionError("redis 连不上")
+
+    monkeypatch.setattr(svc, "create_pool", _boom)
+
+    response = client.post(
+        "/api/gym/evaluations", json=_payload(), headers={"X-Owner-Token": OWNER}
+    )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "gym_evaluation_queue_unavailable"
+
+
+def test_failed_enqueue_marks_the_job_failed(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    async def _boom(settings_, **kwargs):  # noqa: ANN001, ANN003
+        raise ConnectionError("redis 连不上")
+
+    monkeypatch.setattr(svc, "create_pool", _boom)
+
+    client.post("/api/gym/evaluations", json=_payload(), headers={"X-Owner-Token": OWNER})
+
+    with SessionLocal() as db:
+        rows = list(db.query(svc.GymEvaluationJob).all())
+    assert len(rows) == 1
+    assert rows[0].status == "failed"
+    assert rows[0].error
+
+
+# --------------------------------------------------------------------------
+# 查询、结果与归属隔离
+# --------------------------------------------------------------------------
+
+
+def test_unknown_job_returns_404(client: TestClient):
+    response = client.get("/api/gym/evaluations/nope", headers={"X-Owner-Token": OWNER})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "gym_evaluation_not_found"
+
+
+def test_cross_owner_access_is_404(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client)["jobId"]
+
+    assert (
+        client.get(
+            f"/api/gym/evaluations/{job_id}", headers={"X-Owner-Token": OTHER_OWNER}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(
+            f"/api/gym/evaluations/{job_id}/results",
+            headers={"X-Owner-Token": OTHER_OWNER},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/gym/evaluations/{job_id}/cancel",
+            headers={"X-Owner-Token": OTHER_OWNER},
+        ).status_code
+        == 404
+    )
+
+
+def test_results_are_empty_before_the_job_runs(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client)["jobId"]
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert body["runs"] == []
+    assert body["summary"]["totalRuns"] == 0
+    # 策略即使 0 次运行也要列出来
+    assert [item["policyId"] for item in body["summary"]["byPolicy"]] == [
+        "constant",
+        "proportional",
+    ]
+
+
+def test_missing_owner_token_is_401(client: TestClient):
+    assert client.post("/api/gym/evaluations", json=_payload()).status_code == 401
+    assert client.get("/api/gym/evaluations/x").status_code == 401
+
+
+# --------------------------------------------------------------------------
+# 取消
+# --------------------------------------------------------------------------
+
+
+def test_cancel_sets_canceled_and_is_idempotent(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client)["jobId"]
+
+    first = client.post(f"/api/gym/evaluations/{job_id}/cancel", headers={"X-Owner-Token": OWNER})
+    assert first.status_code == 202
+    assert first.json() == {"jobId": job_id, "status": "canceled"}
+
+    second = client.post(f"/api/gym/evaluations/{job_id}/cancel", headers={"X-Owner-Token": OWNER})
+    assert second.status_code == 202
+    assert second.json()["status"] == "canceled"
+    assert _get_status(client, job_id)["status"] == "canceled"
+
+
+def test_cancel_does_not_overwrite_a_finished_job(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client)["jobId"]
+    with SessionLocal() as db:
+        svc.mark_finished(db, job_id, svc.JOB_SUCCEEDED)
+
+    response = client.post(
+        f"/api/gym/evaluations/{job_id}/cancel", headers={"X-Owner-Token": OWNER}
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "succeeded"
+
+
+# --------------------------------------------------------------------------
+# worker 流转
+# --------------------------------------------------------------------------
+
+
+def test_worker_runs_every_task_policy_pair(client: TestClient, fake_queue: FakePool):
+    payload = _payload(
+        suite={
+            "id": "suite-2",
+            "name": "两任务",
+            "tasks": [
+                _task("t1", target=(5.0, 0.0), max_steps=2),
+                _task("t2", target=(0.0, 0.0), max_steps=2),
+            ],
+        },
+        policies=["constant", "proportional"],
+        concurrency=1,
+    )
+    job_id = client.post(
+        "/api/gym/evaluations", json=payload, headers={"X-Owner-Token": OWNER}
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    status = _get_status(client, job_id)
+    assert status["status"] == "succeeded"
+    assert status["done"] == status["total"] == 4
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(body["runs"]) == 4
+    # 结果按输入顺序（任务优先）落位
+    assert [(run["taskId"], run["policyId"]) for run in body["runs"]] == [
+        ("t1", "constant"),
+        ("t1", "proportional"),
+        ("t2", "constant"),
+        ("t2", "proportional"),
+    ]
+    # 目标在出生点的任务：0 步即成功
+    assert body["runs"][2]["steps"] == 0
+    assert body["runs"][2]["success"] is True
+    assert body["summary"]["totalRuns"] == 4
+    assert body["summary"]["successes"] == 2
+    assert body["summary"]["byPolicy"][0]["runs"] == 2
+
+
+def test_worker_survives_and_reports_per_run_errors(client: TestClient, fake_queue: FakePool):
+    broken = _task("bad")
+    broken["scene"] = {"id": "broken", "objects": []}
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={"id": "s", "name": "坏场景", "tasks": [broken]},
+            policies=["constant"],
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(body["runs"]) == 1
+    assert body["runs"][0]["success"] is False
+    assert body["runs"][0]["error"]
+    # 单条 run 失败不影响整批任务结束
+    assert _get_status(client, job_id)["status"] == "succeeded"
+
+
+def test_worker_leaves_a_canceled_job_alone(client: TestClient, fake_queue: FakePool):
+    job_id = _submit(client)["jobId"]
+    client.post(f"/api/gym/evaluations/{job_id}/cancel", headers={"X-Owner-Token": OWNER})
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    status = _get_status(client, job_id)
+    assert status["status"] == "canceled"
+    assert status["done"] == 0
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    # worker 没启动：结果接口按计划补齐 canceled 占位，前端不会看到空表
+    assert len(body["runs"]) == 2
+    assert all(run["canceled"] is True and run["error"] == "已取消" for run in body["runs"])
+
+
+def test_worker_records_canceled_runs_when_canceled_midway(
+    client: TestClient, fake_queue: FakePool, monkeypatch: pytest.MonkeyPatch
+):
+    """worker 已经在跑时被取消：在途 run 停止，未开始的 run 记 canceled。"""
+    payload = _payload(
+        suite={
+            "id": "suite-3",
+            "name": "三任务",
+            "tasks": [_task(f"t{index}") for index in range(3)],
+        },
+        policies=["constant"],
+        concurrency=1,
+    )
+    job_id = client.post(
+        "/api/gym/evaluations", json=payload, headers={"X-Owner-Token": OWNER}
+    ).json()["jobId"]
+
+    original = svc.job_is_canceled
+    calls = {"count": 0}
+
+    def fake_is_canceled(candidate: str) -> bool:
+        calls["count"] += 1
+        # 第 3 次查询时模拟别的请求把任务取消了
+        if calls["count"] == 3:
+            with SessionLocal() as db:
+                svc.request_cancel(db, svc.get_job_any(db, candidate))
+            return True
+        return original(candidate)
+
+    monkeypatch.setattr(svc, "job_is_canceled", fake_is_canceled)
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    assert _get_status(client, job_id)["status"] == "canceled"
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(body["runs"]) == 3
+    # 至少有一条被标成取消（在途或未开始）
+    assert any(run.get("canceled") is True for run in body["runs"])

@@ -595,6 +595,150 @@ class GymStepLogItem(ApiModel):
 
 
 # --------------------------------------------------------------------------
+# Agent 评测台（批量评测任务化）
+# --------------------------------------------------------------------------
+
+# 可用策略：两个规则策略 + LLM 策略（走托管通道，每 N 步决策一次）
+GYM_EVAL_POLICIES = ("constant", "proportional", "llm")
+GymEvalPolicy = Literal["constant", "proportional", "llm"]
+
+
+class GymEvaluationTask(ApiModel):
+    """评测套件里的一个任务：场景 + 目标点 + 回合上限 + 可选物理参数。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=200)
+    # 完整的前端场景文档（与 gym 会话同一口径）
+    scene: dict[str, Any]
+    target: GymTarget
+    max_steps: int = Field(default=300, ge=1, le=10000)
+    params: dict[str, Any] | None = None
+
+
+class GymEvaluationSuite(ApiModel):
+    """一套任务。至少一个任务——空套件跑不出任何东西。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=200)
+    tasks: list[GymEvaluationTask] = Field(min_length=1, max_length=64)
+
+
+class GymEvaluationLlmConfig(ApiModel):
+    """LLM 策略的配置：每 N 步决策一次 + 可选指定厂商 / 模型。"""
+
+    # 决策间隔 1..20（服务层按同一口径再夹一次）
+    decision_interval: int = Field(default=5, ge=1, le=20)
+    provider_id: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=128)
+
+
+class GymEvaluationCreateRequest(ApiModel):
+    """提交一次批量评测。
+
+    ``concurrency`` 越界不拒绝——服务层按 1..4 夹取（与前端
+    ``resolveGymEvalConcurrency`` 同一口径）。策略去重后计算总运行数。
+    """
+
+    label: str | None = Field(default=None, max_length=200)
+    suite: GymEvaluationSuite
+    policies: list[GymEvalPolicy] = Field(min_length=1)
+    concurrency: int | None = None
+    llm: GymEvaluationLlmConfig | None = None
+
+
+class GymEvaluationAccepted(ApiModel):
+    """排队成功。"""
+
+    job_id: str
+
+
+class GymEvaluationStatus(ApiModel):
+    """任务状态。"""
+
+    job_id: str
+    status: str
+    total: int
+    done: int
+    error: str | None = None
+    label: str | None = None
+    created_at: datetime
+
+
+class GymEvaluationCancelResponse(ApiModel):
+    """取消结果：已结束的任务原样返回当前状态（幂等）。"""
+
+    job_id: str
+    status: str
+
+
+class GymEvaluationRun(ApiModel):
+    """一次「任务 × 策略」的运行结果。
+
+    LLM 指标只在 LLM 策略的 run 上出现（规则策略为 None，响应里省略）——
+    与前端 `typeof result.llmCalls === 'number'` 的判别口径一致。
+    """
+
+    task_id: str
+    task_name: str
+    policy_id: str
+    success: bool
+    steps: int
+    total_reward: float
+    wall_clock_ms: int
+    final_distance: float | None = None
+    error: str | None = None
+    llm_calls: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    fallback_steps: int | None = None
+    fallback_rate: float | None = None
+    clamped_actions: int | None = None
+    budget_exhausted: bool | None = None
+    degraded_at_step: int | None = None
+    # 未开始或中途停止（软取消）
+    canceled: bool | None = None
+
+
+class GymEvaluationPolicySummary(ApiModel):
+    """按策略汇总。口径与 `src/services/gym/evaluate.ts` 逐字段一致。"""
+
+    policy_id: str
+    runs: int
+    successes: int
+    # 0~1；分母是该策略全部运行（含失败）
+    success_rate: float
+    # 平均步数 / reward / 耗时只统计无错误的运行
+    avg_steps: float
+    avg_reward: float
+    avg_latency_ms: float
+    # LLM 指标：只在存在带 LLM 指标的运行时有意义，恒有值（无则 0）
+    llm_runs: int
+    avg_llm_calls: float
+    avg_prompt_tokens: float
+    avg_completion_tokens: float
+    avg_fallback_rate: float
+
+
+class GymEvaluationSummary(ApiModel):
+    """一次批量评测的汇总。"""
+
+    total_runs: int
+    successes: int
+    success_rate: float
+    avg_steps: float
+    avg_reward: float
+    avg_latency_ms: float
+    by_policy: list[GymEvaluationPolicySummary] = Field(default_factory=list)
+
+
+class GymEvaluationResultsResponse(ApiModel):
+    """一个任务的全部运行明细 + 汇总。"""
+
+    runs: list[GymEvaluationRun] = Field(default_factory=list)
+    summary: GymEvaluationSummary
+
+
+# --------------------------------------------------------------------------
 # 云端「生成 3D」（混元生 3D / 百炼 Tripo）
 # --------------------------------------------------------------------------
 

@@ -10,7 +10,7 @@
   <a href="https://rapier.rs/"><img alt="Rapier3D 0.21.0" src="https://img.shields.io/badge/Rapier3D-0.21.0-f47d21?logo=rust&logoColor=000000"></a>
   <a href="https://vite.dev/"><img alt="Vite 8.3.8" src="https://img.shields.io/badge/Vite-8.3.8-646cff?logo=vite&logoColor=646cff"></a>
   <a href="https://www.typescriptlang.org/"><img alt="TypeScript 5.8.3" src="https://img.shields.io/badge/TypeScript-5.8.3-3178c6?logo=typescript&logoColor=3178c6"></a>
-  <img alt="96 test files / 935 cases" src="https://img.shields.io/badge/test-96%20files%20%2F%20935%20cases-16a34a?logo=vitest&logoColor=fd9714">
+  <img alt="97 test files / 942 cases" src="https://img.shields.io/badge/test-97%20files%20%2F%20942%20cases-16a34a?logo=vitest&logoColor=fd9714">
   <img alt="15 build gates" src="https://img.shields.io/badge/build%20gates-15%20passed-16a34a?logo=githubactions&logoColor=2088ff">
   <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-FF6101?logo=apache&logoColor=FF6101"></a>
 </p>
@@ -24,7 +24,7 @@
 <table>
   <tr>
     <td align="center"><b>14.52 KB</b><br><sub>入口 chunk · 上限 1.5 MB</sub></td>
-    <td align="center"><b>935</b><br><sub>测试用例 · 96 个文件</sub></td>
+    <td align="center"><b>942</b><br><sub>测试用例 · 97 个文件</sub></td>
     <td align="center"><b>15</b><br><sub>构建闸门 · 全绿</sub></td>
     <td align="center"><b>4</b><br><sub>后端闸门 · ruff/mypy/pytest</sub></td>
   </tr>
@@ -198,7 +198,7 @@ npm run preview    # 预览生产产物
 | --- | --- |
 | `npm run dev` | 开发服务器 |
 | `npm run build` | 类型检查 + 构建 + 测试 + 15 道闸门 |
-| `npm test` | Vitest 全量用例（96 个测试文件 / 935 个用例） |
+| `npm test` | Vitest 全量用例（97 个测试文件 / 942 个用例） |
 | `npm run verify:all` | 单独跑全部闸门 |
 | `npm run verify:backend` | 后端闸门：ruff + 格式 + mypy + pytest |
 | `npm run verify:api-contract` | 校验 API 契约文档与后端代码一致 |
@@ -254,6 +254,17 @@ uv run arq app.workers.simulation.WorkerSettings
 Redis 连不上时 `POST /api/simulations` 直接返回 503 `simulation_queue_unavailable`——
 队列不通就说队列不通，不会假装排队成功。
 
+**Agent 评测台的后端任务**走独立队列，要再起一个 worker（长评测不会堵住批量仿真）：
+
+```bash
+cd backend
+uv run arq app.workers.gym_evaluation.WorkerSettings
+```
+
+LLM 评测需要先在页面里托管一次厂商 Key。后端配置 `BACKEND_LLM_KEY_MASTER_KEY`
+后 Key 加密落库，刷新浏览器或重启后端都不用重填；托管配额用
+`BACKEND_LLM_QUOTA_PER_DAY` 调整（默认 5000 次/天）。
+
 **服务端渲染**要的是**生产产物 + Chrome + ffmpeg**，缺哪个就直接回 503 并说清楚缺什么：
 
 | 缺什么 | 错误码 | 怎么办 |
@@ -289,11 +300,11 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 
 ```bash
 cd backend
-uv run pytest        # 295 个用例
+uv run pytest        # 356 个用例
 npm run verify:backend   # ruff + 格式 + mypy + pytest
 ```
 
-后端接口的契约文档 [`docs/api-contract.md`](docs/api-contract.md)（49 个端点）是**生成物**：
+后端接口的契约文档 [`docs/api-contract.md`](docs/api-contract.md)（53 个端点）是**生成物**：
 它由后端代码生成，改了接口却没重新生成，CI 会直接红。
 
 </details>
@@ -386,7 +397,7 @@ flowchart LR
 渲染器一律显式请求高性能 GPU（`powerPreference: 'high-performance'`）——**双显卡笔记本**上
 浏览器默认可能把 WebGL 上下文交给核显，帧率直接掉一半；显式请求能显著提高拿到独显的概率。
 
-后端另有一道独立的 Python 闸门：**ruff 静态检查 + 格式检查 + mypy 类型检查 + pytest**（295 个用例）。
+后端另有一道独立的 Python 闸门：**ruff 静态检查 + 格式检查 + mypy 类型检查 + pytest**（356 个用例）。
 CI 在 Python 3.12 / 3.13 / 3.14 三个版本上各跑一遍——
 `requires-python` 声明的下限是真的被验证过的，不是写在纸上的。
 
