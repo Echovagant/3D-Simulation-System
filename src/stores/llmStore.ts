@@ -47,6 +47,31 @@ export type LlmControllerMode = 'rule' | 'llm'
  */
 export type LlmHostingMode = 'direct' | 'hosted'
 
+/** 归一化的 token 用量（后端已把两种拼法统一成驼峰） */
+export interface LlmUsage {
+  promptTokens?: number
+  completionTokens?: number
+}
+
+/** 一条归一化消息 */
+export type LlmMessage = { role: 'system' | 'user' | 'assistant'; content: string }
+
+/** 批量评测通道的出网结果（与托管调用同一套形状，额外透传 usage） */
+export interface EvaluationInvokeResult {
+  ok: boolean
+  content: string
+  error?: string
+  emptyReason?: 'truncated' | 'empty'
+  usage?: LlmUsage
+}
+
+/** 批量评测通道的出网口签名（runner 注入，不碰交互计数） */
+export type EvaluationInvokeFn = (
+  messages: LlmMessage[],
+  maxCompletionTokens: number,
+  options?: { timeoutMs?: number },
+) => Promise<EvaluationInvokeResult>
+
 /** owner token 在 localStorage 里的键名 */
 const OWNER_TOKEN_KEY = 'llm-owner-token'
 
@@ -125,6 +150,12 @@ export const useLlmStore = defineStore('llm', () => {
   const degraded = ref(false)
   /** 本次会话已发出的 LLM 调用次数 */
   const callCount = ref(0)
+  /**
+   * 批量评测通道的调用次数（与交互计数完全分开）。
+   *
+   * ⚠️ 它只是前端护栏，后端配额才是权威；评测跑多少不挤占交互的 60 次。
+   */
+  const evaluationCallCount = ref(0)
   /** 上一次调用的时间戳（毫秒） */
   const lastCallAt = ref(0)
   /** 密钥托管模式：自带 Key（默认）还是服务端托管 */
@@ -208,6 +239,8 @@ export const useLlmStore = defineStore('llm', () => {
   let cooldownUntil = 0
   /** 托管通道自己的冷却：别让后端的故障拖累自带 Key 那条路 */
   let hostedCooldownUntil = 0
+  /** 评测通道的 UI 上限（可通过 resetEvaluationBudget 调整） */
+  let evaluationCallLimit = llmConfig.evaluationCallsPerSession
   /** 解释请求的序号：只有序号最新的那次请求才允许写状态 */
   let explainSeq = 0
   /** 在途的解释请求：并发调用共享它，不重复发请求 */
@@ -461,6 +494,40 @@ export const useLlmStore = defineStore('llm', () => {
   }
 
   /**
+   * 发一次托管请求（两条通道共用的一小段网络逻辑）。
+   *
+   * 只负责拼归一化请求与归一化回执；计数、冷却与错误位由调用方决定，
+   * 避免评测通道复制一份网络代码后与交互通道悄悄漂移。
+   */
+  const requestHostedCompletion = async (
+    messages: LlmMessage[],
+    maxCompletionTokens: number,
+  ) => {
+    const result = await completeLlm(ownerToken.value, {
+      // 当前厂商在服务端没存 key 时不指定厂商：让后端按自己的顺序挑
+      ...(hostedProviderConfigured.value
+        ? { providerId: providerId.value, model: model.value }
+        : {}),
+      messages,
+      maxTokens: maxCompletionTokens,
+      // 后端重启后内存里的派生密钥没了，带上口令让它自己恢复
+      ...(hostedPassphrase.value ? { passphrase: hostedPassphrase.value } : {}),
+    })
+    lastHostedProvider.value = result.providerId
+    const emptyReason: 'truncated' | 'empty' =
+      result.finishReason === 'length' ? 'truncated' : 'empty'
+    return {
+      ok: true as const,
+      content: result.content,
+      error: '',
+      // 正文空时把「被截断」与「真空」区分开，与自带 Key 那条路保持同一套口径
+      ...(result.content ? {} : { emptyReason }),
+      ...(result.finishReason ? { finishReason: result.finishReason } : {}),
+      ...(result.usage ? { usage: result.usage } : {}),
+    }
+  }
+
+  /**
    * 托管模式的出网口：请求交给后端，后端再打厂商。
    *
    * ⚠️ 前端在这里**不再按协议拼请求**——只发归一化的形状，
@@ -469,7 +536,7 @@ export const useLlmStore = defineStore('llm', () => {
    * 这个函数**永不抛异常**：后端缺席也只是失败，界面照常。
    */
   const invokeHosted = async (
-    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    messages: LlmMessage[],
     maxCompletionTokens: number,
     isCurrent: () => boolean = () => true,
   ) => {
@@ -499,28 +566,9 @@ export const useLlmStore = defineStore('llm', () => {
     lastCallAt.value = Date.now()
 
     try {
-      const result = await completeLlm(ownerToken.value, {
-        // 当前厂商在服务端没存 key 时不指定厂商：让后端按自己的顺序挑
-        ...(hostedProviderConfigured.value
-          ? { providerId: providerId.value, model: model.value }
-          : {}),
-        messages,
-        maxTokens: maxCompletionTokens,
-        // 后端重启后内存里的派生密钥没了，带上口令让它自己恢复
-        ...(hostedPassphrase.value ? { passphrase: hostedPassphrase.value } : {}),
-      })
-      lastHostedProvider.value = result.providerId
+      const result = await requestHostedCompletion(messages, maxCompletionTokens)
       if (isCurrent()) lastError.value = ''
-      const emptyReason: 'truncated' | 'empty' =
-        result.finishReason === 'length' ? 'truncated' : 'empty'
-      return {
-        ok: true as const,
-        content: result.content,
-        error: '',
-        // 正文空时把「被截断」与「真空」区分开，与自带 Key 那条路保持同一套口径
-        ...(result.content ? {} : { emptyReason }),
-        ...(result.finishReason ? { finishReason: result.finishReason } : {}),
-      }
+      return result
     } catch (error) {
       const unavailable = isApiUnavailable(error)
       if (unavailable) hostedAvailable.value = false
@@ -533,6 +581,72 @@ export const useLlmStore = defineStore('llm', () => {
       }
       return { ok: false as const, content: '', error: message }
     }
+  }
+
+  /**
+   * 批量评测通道的出网口：**只走托管**，独立计数。
+   *
+   * 与 `invoke` 的区别就三点：不读写交互的 `callCount`、直连模式直接拒绝
+   * （不偷偷用浏览器 key）、成功时把 usage 原样透传。冷却 / 配额 / 后端缺席
+   * 一律转成可读失败，runner 据此回落 proportional，不重试、不等待。
+   */
+  const invokeForEvaluation: EvaluationInvokeFn = async (messages, maxCompletionTokens) => {
+    if (hostingMode.value !== 'hosted') {
+      return {
+        ok: false,
+        content: '',
+        error: '批量评测的 LLM 策略只支持托管模式：请先切到托管并在服务端配置 Key（加密保存，刷新不用重填）',
+      }
+    }
+    // 冷却期先拦：哪怕上一次把通道判成不可用，这一步也只报「冷却中」，
+    // 让 runner 当步回落，而不是把同一个根因重复刷进结果
+    if (Date.now() < hostedCooldownUntil) {
+      const remain = Math.max(0, Math.ceil((hostedCooldownUntil - Date.now()) / 1000))
+      return { ok: false, content: '', error: `冷却中（还需 ${remain} 秒）` }
+    }
+    if (!hostedAvailable.value) {
+      return {
+        ok: false,
+        content: '',
+        error: hostedError.value || '后端不可达，托管模式暂时不可用',
+      }
+    }
+    if (!hostedAnyConfigured.value) {
+      return {
+        ok: false,
+        content: '',
+        error: '未配置任何厂商的 API Key（托管模式下先在服务端存一个）',
+      }
+    }
+    if (evaluationCallCount.value >= evaluationCallLimit) {
+      return {
+        ok: false,
+        content: '',
+        error: `已达本次评测的调用上限（${evaluationCallLimit} 次）`,
+      }
+    }
+
+    evaluationCallCount.value += 1
+    try {
+      return await requestHostedCompletion(messages, maxCompletionTokens)
+    } catch (error) {
+      const unavailable = isApiUnavailable(error)
+      if (unavailable) hostedAvailable.value = false
+      const message = describeError(error, '后端不可达，托管调用失败')
+      hostedError.value = message
+      // 评测失败也进托管冷却：后端在抖时别让下一批请求继续砸它
+      hostedCooldownUntil = Date.now() + llmConfig.cooldownMs
+      return { ok: false, content: '', error: message }
+    }
+  }
+
+  /** 重置评测通道的计数；给了合法上限就一并改掉 UI 护栏 */
+  const resetEvaluationBudget = (limit?: number): void => {
+    evaluationCallCount.value = 0
+    evaluationCallLimit =
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+        ? Math.floor(limit)
+        : llmConfig.evaluationCallsPerSession
   }
 
   /**
@@ -840,6 +954,7 @@ export const useLlmStore = defineStore('llm', () => {
     degraded,
     callCount,
     lastCallAt,
+    evaluationCallCount,
     provider,
     model,
     baseUrl,
@@ -875,6 +990,8 @@ export const useLlmStore = defineStore('llm', () => {
     keyKindMismatch,
     keyFamilyMismatch,
     invoke,
+    invokeForEvaluation,
+    resetEvaluationBudget,
     requestExplanation,
     requestAction,
     requestSceneGeneration,

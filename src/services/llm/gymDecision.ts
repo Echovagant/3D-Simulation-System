@@ -158,6 +158,8 @@ export interface GymInvokeResult {
   content: string
   error?: string
   emptyReason?: 'truncated' | 'empty'
+  /** 托管通道的 token 用量（自带 Key 直连没有时为 undefined） */
+  usage?: { promptTokens?: number; completionTokens?: number }
 }
 
 export type GymInvokeFn = (
@@ -195,6 +197,10 @@ export type ForceProposalResult =
       /** 模型原始输出（截到 200 字符，排障用） */
       raw: string
       source: ForceProposalSource
+      /** 托管通道返回的 token 用量（原样带回，评测指标用） */
+      usage?: { promptTokens?: number; completionTokens?: number }
+      /** 这次提议从发出到解析完的耗时（毫秒） */
+      latencyMs?: number
     }
   | { ok: false; error: string; raw: string }
 
@@ -302,6 +308,7 @@ export const proposeForceAction = async (
   options: GymDecisionOptions = {},
 ): Promise<ForceProposalResult> => {
   const invoke = options.invoke ?? defaultInvoke
+  const startedAt = Date.now()
   const source: ForceProposalSource = {
     ...(options.provider ? { provider: options.provider } : {}),
     ...(options.model ? { model: options.model } : {}),
@@ -336,5 +343,13 @@ export const proposeForceAction = async (
     }
   }
 
-  return parseForceProposal(result.content, snapshot.forceLimit, source)
+  const parsed = parseForceProposal(result.content, snapshot.forceLimit, source)
+  if (!parsed.ok) return parsed
+
+  // usage / 耗时不属于解析层的职责，由这一层在 ok 结果上原样附回
+  return {
+    ...parsed,
+    ...(result.usage ? { usage: result.usage } : {}),
+    latencyMs: Date.now() - startedAt,
+  }
 }

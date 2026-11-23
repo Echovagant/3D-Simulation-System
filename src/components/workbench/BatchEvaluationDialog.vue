@@ -5,7 +5,7 @@
         <div class="bev-header-text">
           <h3 class="bev-title">批量评测</h3>
           <p class="bev-subtitle">
-            逐任务建会话 → 规则策略推进 → 销毁会话；结果可导出 JSON / CSV。
+            逐任务建会话 → 策略推进 → 销毁会话；支持规则 / LLM 策略与有界并发，结果可导出 JSON / CSV。
           </p>
         </div>
         <button type="button" class="bev-close" aria-label="关闭" @click="close">×</button>
@@ -177,21 +177,90 @@
                   <span>比例控制</span>
                   <small>力大小 = min(力上限 × 80%, 距离 × 2)</small>
                 </label>
+                <label class="bev-policy" :class="{ disabled: !llmAvailable }">
+                  <input
+                    type="checkbox"
+                    data-test="llm-policy"
+                    :checked="hasPolicy('llm')"
+                    :disabled="!llmAvailable"
+                    @change="togglePolicy('llm')"
+                  />
+                  <span>LLM 策略</span>
+                  <small>每
+                    <input
+                      v-model.number="decisionInterval"
+                      class="bev-inline-number"
+                      data-test="llm-interval"
+                      type="number"
+                      min="1"
+                      max="20"
+                      :disabled="!llmAvailable"
+                      aria-label="LLM 决策间隔"
+                    />
+                    步决策一次</small>
+                </label>
               </div>
-              <p class="bev-hint">策略只用观测计算，不调用 LLM；LLM 策略与并发评测未实现。</p>
+              <p v-if="!llmAvailable" class="bev-hint">
+                先在后端托管 Key（加密保存，刷新不用重填）并切换到托管模式，LLM 策略才可用。
+              </p>
+              <p v-else-if="llmStore.hostedError" class="bev-warn">{{ llmStore.hostedError }}</p>
+
+              <div class="bev-run-options">
+                <label class="bev-field bev-field-inline">
+                  并发
+                  <select v-model.number="concurrency" data-test="concurrency-select">
+                    <option :value="1">1（串行）</option>
+                    <option :value="2">2（SQLite 建议）</option>
+                    <option :value="3">3</option>
+                    <option :value="4">4（上限）</option>
+                  </select>
+                </label>
+                <p class="bev-hint">SQLite 写锁建议 ≤2；物理步仍由后端单把锁串行执行。</p>
+              </div>
+
+              <div v-if="hasPolicy('llm')" class="bev-budget" data-test="llm-budget">
+                <div class="bev-budget-item">
+                  <span>预计 LLM 调用</span>
+                  <strong>{{ llmEstimatedCalls }} 次</strong>
+                </div>
+                <div class="bev-budget-item">
+                  <span>预计 token</span>
+                  <strong>{{ formatLargeNumber(llmEstimatedTokens) }}</strong>
+                </div>
+                <div class="bev-budget-item">
+                  <span>整批硬上限</span>
+                  <strong>240 次</strong>
+                </div>
+              </div>
+              <p v-if="hasPolicy('llm') && budgetExceeded" class="bev-error" data-test="budget-error">
+                预计调用 {{ llmEstimatedCalls }} 次，超过整批 240 次硬上限：请减少任务数或调大决策间隔（N）。
+              </p>
               <p v-if="checkingBackend" class="bev-hint">正在检查后端…</p>
               <p v-else-if="backendOffline" class="bev-warn">
                 后端不在，无法建 Gym 会话；套件编辑与导入导出仍可用。
               </p>
 
-              <button
-                type="button"
-                class="bev-primary-btn bev-run-btn"
-                :disabled="!canRun"
-                @click="runEvaluation"
-              >
-                {{ evaluation.running ? '评测中…' : '开始评测' }}
-              </button>
+              <div class="bev-run-actions">
+                <button
+                  type="button"
+                  class="bev-primary-btn bev-run-btn"
+                  :disabled="!canRun"
+                  @click="runEvaluation"
+                >
+                  {{ evaluation.running ? '评测中…' : '开始评测' }}
+                </button>
+                <button
+                  v-if="evaluation.running"
+                  type="button"
+                  class="bev-mini-btn bev-cancel-btn"
+                  data-test="cancel-btn"
+                  :disabled="canceling"
+                  @click="cancelEvaluation"
+                >
+                  {{ canceling ? '取消中…' : '取消' }}
+                </button>
+              </div>
+              <p v-if="sessionNotice" class="bev-hint" data-test="session-notice">{{ sessionNotice }}</p>
 
               <div
                 v-if="evaluation.running || evaluation.progress.total > 0"
@@ -289,7 +358,7 @@
                     >
                       <span>{{ metric.value(row) }}</span>
                       <span
-                        v-if="index > 0"
+                        v-if="index > 0 && metric.delta(row)"
                         class="bev-delta"
                         :class="metric.deltaClass(row)"
                       >
@@ -412,6 +481,8 @@ import {
   serializeGymEvalResultsCsv,
   type GymPolicyComparison,
 } from '@/services/gym/evaluate'
+import { llmCallBudget } from '@/services/gym/llmPolicy'
+import { listGymSessions } from '@/services/api/gymWorkbench'
 import {
   useGymEvaluationStore,
   type GymEvalPolicyId,
@@ -451,9 +522,46 @@ const comparison = computed(() => {
 })
 
 const selectedPolicies = ref<GymEvalPolicyId[]>(['constant', 'proportional'])
+/** LLM 每 N 步决策一次（1..20） */
+const decisionInterval = ref(5)
+/** 并发（runner 默认 1，界面默认 2；SQLite 建议 ≤2） */
+const concurrency = ref(2)
+/** 取消请求已发出、等待在途作业收尾 */
+const canceling = ref(false)
+let abortController: AbortController | null = null
+/** 开跑前的会话数（结束后复查用） */
+const sessionsBefore = ref<number | null>(null)
+const sessionNotice = ref('')
+
+/** 批量评测的会话护栏：≥24 就拒绝开跑（后端上限 32，留余量） */
+const SESSION_GUARD_LIMIT = 24
+/** 整批 LLM 调用硬上限 */
+const LLM_BATCH_CALL_CAP = 240
+/** 预算卡的 token 估算（一次决策的提示词 + 输出） */
+const LLM_TOKENS_PER_CALL = 600
+
+const llmAvailable = computed(
+  () =>
+    llmStore.hostingMode === 'hosted' &&
+    llmStore.hostedAvailable &&
+    llmStore.hostedAnyConfigured,
+)
+
 const runCount = computed(
   () => (currentSuite.value?.tasks.length ?? 0) * selectedPolicies.value.length,
 )
+
+/** 预计 LLM 调用：每个任务按自己的 maxSteps 算 ceil(maxSteps / N)，单 run 封顶 60 */
+const llmEstimatedCalls = computed(() => {
+  if (!selectedPolicies.value.includes('llm') || !currentSuite.value) return 0
+  return currentSuite.value.tasks.reduce(
+    (sum, task) => sum + llmCallBudget(task.maxSteps, decisionInterval.value),
+    0,
+  )
+})
+const llmEstimatedTokens = computed(() => llmEstimatedCalls.value * LLM_TOKENS_PER_CALL)
+const budgetExceeded = computed(() => llmEstimatedCalls.value > LLM_BATCH_CALL_CAP)
+
 const canRun = computed(
   () =>
     Boolean(currentSuite.value) &&
@@ -461,7 +569,8 @@ const canRun = computed(
     selectedPolicies.value.length > 0 &&
     !evaluation.running &&
     !checkingBackend.value &&
-    !backendOffline.value,
+    !backendOffline.value &&
+    (!selectedPolicies.value.includes('llm') || (llmAvailable.value && !budgetExceeded.value)),
 )
 
 const progressPercent = computed(() => {
@@ -473,6 +582,8 @@ const progressPercent = computed(() => {
 onMounted(async () => {
   evaluation.listSuites()
   evaluation.listRuns()
+  // 托管模式：进弹窗刷新一次 Key 状态，决定 LLM 策略能不能勾
+  if (llmStore.hostingMode === 'hosted') void llmStore.refreshHostedKeys()
   backendOffline.value = !(await workbench.refreshSessions())
   checkingBackend.value = false
 })
@@ -484,6 +595,7 @@ const close = (): void => {
 const hasPolicy = (id: GymEvalPolicyId): boolean => selectedPolicies.value.includes(id)
 
 const togglePolicy = (id: GymEvalPolicyId): void => {
+  if (id === 'llm' && !llmAvailable.value) return
   selectedPolicies.value = selectedPolicies.value.includes(id)
     ? selectedPolicies.value.filter((item) => item !== id)
     : [...selectedPolicies.value, id]
@@ -492,12 +604,20 @@ const togglePolicy = (id: GymEvalPolicyId): void => {
 const policyLabel = (id: GymEvalPolicyId | null): string => {
   if (id === 'constant') return '恒定推力'
   if (id === 'proportional') return '比例控制'
+  if (id === 'llm') return 'LLM 策略'
   return '—'
 }
 
 const formatNumber = (value: number): string => {
   if (!Number.isFinite(value)) return '—'
   return String(Math.round(value * 1000) / 1000)
+}
+
+/** 大数字（token 估算）：千位用 k 简写，避免预算卡被长数字撑破 */
+const formatLargeNumber = (value: number): string => {
+  if (!Number.isFinite(value)) return '—'
+  if (value >= 10000) return `${(value / 1000).toFixed(1)}k`
+  return String(Math.round(value))
 }
 
 const formatPercent = (value: number): string => {
@@ -548,51 +668,91 @@ interface CompareMetric {
   deltaClass: (row: GymPolicyComparison) => string
 }
 
-/** 策略对比的六个指标（顺序固定，与需求一致） */
-const compareMetrics = computed<CompareMetric[]>(() => [
-  {
-    key: 'runs',
-    label: '运行数',
-    value: (row) => String(row.runs),
-    delta: (row) => signedNumber(row.runsDelta, 0),
-    deltaClass: (row) => deltaClassOf(row.runsDelta),
-  },
-  {
-    key: 'successRate',
-    label: '成功率',
-    value: (row) => formatPercent(row.successRate),
-    delta: (row) => signedPercent(row.successRateDelta),
-    deltaClass: (row) => deltaClassOf(row.successRateDelta),
-  },
-  {
-    key: 'avgSteps',
-    label: '平均步数',
-    value: (row) => formatNumber(row.avgSteps),
-    delta: (row) => signedNumber(row.avgStepsDelta),
-    deltaClass: (row) => deltaClassOf(row.avgStepsDelta),
-  },
-  {
-    key: 'avgReward',
-    label: '平均 reward',
-    value: (row) => formatNumber(row.avgReward),
-    delta: (row) => signedNumber(row.avgRewardDelta),
-    deltaClass: (row) => deltaClassOf(row.avgRewardDelta),
-  },
-  {
-    key: 'avgFinalDistance',
-    label: '平均最终距离',
-    value: (row) => formatDistance(row.avgFinalDistance),
-    delta: (row) => signedOrDash(row.avgFinalDistanceDelta),
-    deltaClass: (row) => deltaClassOf(row.avgFinalDistanceDelta),
-  },
-  {
-    key: 'errors',
-    label: '错误数',
-    value: (row) => String(row.errors),
-    delta: (row) => signedNumber(row.errorsDelta, 0),
-    deltaClass: (row) => deltaClassOf(row.errorsDelta),
-  },
-])
+/** 结果里是否真的跑过 LLM（决定对比表是否追加 LLM 行） */
+const hasLlmMetrics = computed(
+  () => comparison.value?.policies.some((row) => (row.llmRuns ?? 0) > 0) ?? false,
+)
+
+/** 策略对比的固定指标（顺序固定，与需求一致） */
+const compareMetrics = computed<CompareMetric[]>(() => {
+  const metrics: CompareMetric[] = [
+    {
+      key: 'runs',
+      label: '运行数',
+      value: (row) => String(row.runs),
+      delta: (row) => signedNumber(row.runsDelta, 0),
+      deltaClass: (row) => deltaClassOf(row.runsDelta),
+    },
+    {
+      key: 'successRate',
+      label: '成功率',
+      value: (row) => formatPercent(row.successRate),
+      delta: (row) => signedPercent(row.successRateDelta),
+      deltaClass: (row) => deltaClassOf(row.successRateDelta),
+    },
+    {
+      key: 'avgSteps',
+      label: '平均步数',
+      value: (row) => formatNumber(row.avgSteps),
+      delta: (row) => signedNumber(row.avgStepsDelta),
+      deltaClass: (row) => deltaClassOf(row.avgStepsDelta),
+    },
+    {
+      key: 'avgReward',
+      label: '平均 reward',
+      value: (row) => formatNumber(row.avgReward),
+      delta: (row) => signedNumber(row.avgRewardDelta),
+      deltaClass: (row) => deltaClassOf(row.avgRewardDelta),
+    },
+    {
+      key: 'avgFinalDistance',
+      label: '平均最终距离',
+      value: (row) => formatDistance(row.avgFinalDistance),
+      delta: (row) => signedOrDash(row.avgFinalDistanceDelta),
+      deltaClass: (row) => deltaClassOf(row.avgFinalDistanceDelta),
+    },
+    {
+      key: 'errors',
+      label: '错误数',
+      value: (row) => String(row.errors),
+      delta: (row) => signedNumber(row.errorsDelta, 0),
+      deltaClass: (row) => deltaClassOf(row.errorsDelta),
+    },
+  ]
+
+  // 只有真的存在 LLM 结果时才追加这三行，rule-only 对比表保持原样
+  if (hasLlmMetrics.value) {
+    metrics.push(
+      {
+        key: 'avgLlmCalls',
+        label: 'LLM 调用数',
+        value: (row) => (typeof row.avgLlmCalls === 'number' ? formatNumber(row.avgLlmCalls) : '—'),
+        delta: () => '',
+        deltaClass: () => '',
+      },
+      {
+        key: 'avgTokens',
+        label: 'LLM token',
+        value: (row) => {
+          if (typeof row.avgPromptTokens !== 'number') return '—'
+          return formatLargeNumber((row.avgPromptTokens ?? 0) + (row.avgCompletionTokens ?? 0))
+        },
+        delta: () => '',
+        deltaClass: () => '',
+      },
+      {
+        key: 'avgFallbackRate',
+        label: '回落率',
+        value: (row) =>
+          typeof row.avgFallbackRate === 'number' ? formatPercent(row.avgFallbackRate) : '—',
+        delta: () => '',
+        deltaClass: () => '',
+      },
+    )
+  }
+
+  return metrics
+})
 
 /** 场景是 JSON 文档：克隆一份，避免套件与当前会话共享同一个响应式对象 */
 const cloneScene = (scene: Record<string, unknown>): Record<string, unknown> => {
@@ -804,7 +964,8 @@ const exportResultsJson = (): void => {
       : null,
     policies: selectedPolicies.value,
     summary: evaluation.lastSummary,
-    // 导出格式保持原样：finalDistance 只用于界面上的策略对比，不写进 JSON
+    // 导出格式保持原样：finalDistance 只用于界面上的策略对比，不写进 JSON；
+    // LLM 指标只在结果里真的有的时候才追加，rule-only 导出不变
     results: results.map((result) => ({
       taskId: result.taskId,
       taskName: result.taskName,
@@ -813,6 +974,19 @@ const exportResultsJson = (): void => {
       steps: result.steps,
       totalReward: result.totalReward,
       wallClockMs: result.wallClockMs,
+      ...(typeof result.llmCalls === 'number'
+        ? {
+            llmCalls: result.llmCalls,
+            promptTokens: result.promptTokens ?? 0,
+            completionTokens: result.completionTokens ?? 0,
+            fallbackSteps: result.fallbackSteps ?? 0,
+            fallbackRate: result.fallbackRate ?? 0,
+            clampedActions: result.clampedActions ?? 0,
+            budgetExhausted: result.budgetExhausted === true,
+            degradedAtStep: result.degradedAtStep ?? null,
+          }
+        : {}),
+      ...(result.canceled ? { canceled: true } : {}),
       error: result.error,
     })),
   }
@@ -839,18 +1013,52 @@ const describeError = (error: unknown): string => {
   return '批量评测没有跑完'
 }
 
+/** 取消：软取消，等 runner 把在途作业收尾 */
+const cancelEvaluation = (): void => {
+  if (!evaluation.running || canceling.value) return
+  canceling.value = true
+  abortController?.abort()
+}
+
 const runEvaluation = async (): Promise<void> => {
   const suite = currentSuite.value
   if (!suite || !canRun.value) return
 
   runError.value = ''
+  sessionNotice.value = ''
+
+  // 会话护栏：后端上限 32，留余量到 24；拿不到会话数时不拦（后端会自己拒绝）
+  const before = await listGymSessions(llmStore.ownerToken).catch(() => null)
+  if (before && before.length >= SESSION_GUARD_LIMIT) {
+    runError.value = `当前有 ${before.length} 个 Gym 会话（上限 32）：请先清理到 ${SESSION_GUARD_LIMIT} 个以下再评测`
+    return
+  }
+  sessionsBefore.value = before?.length ?? null
+
   const policies = [...selectedPolicies.value]
+  const usesLlm = policies.includes('llm')
+  const controller = new AbortController()
+  abortController = controller
+  canceling.value = false
+  // 每批评测都从零开始记评测通道的 UI 计数（真实额度在后端）
+  if (usesLlm) llmStore.resetEvaluationBudget()
+
   evaluation.beginRun(runCount.value)
   try {
     const result = await evaluateTaskSuite({
       suite,
       policies,
       ownerToken: llmStore.ownerToken,
+      concurrency: concurrency.value,
+      signal: controller.signal,
+      ...(usesLlm
+        ? {
+            llm: {
+              decisionInterval: decisionInterval.value,
+              invoke: llmStore.invokeForEvaluation,
+            },
+          }
+        : {}),
       onProgress: (progress) => evaluation.updateProgress(progress),
     })
     evaluation.finishRun({
@@ -859,8 +1067,27 @@ const runEvaluation = async (): Promise<void> => {
       results: result.results,
       wallClockMs: result.wallClockMs,
     })
+    if (controller.signal.aborted) {
+      sessionNotice.value = '评测已取消：在途作业已收尾，未开始的作业记为「已取消」。'
+    }
   } catch (error) {
     evaluation.failRun(describeError(error))
+  } finally {
+    abortController = null
+    canceling.value = false
+    // 结束后复查会话数：清理失败会在后端残留会话
+    const after = await listGymSessions(llmStore.ownerToken).catch(() => null)
+    if (after) {
+      const beforeCount = sessionsBefore.value
+      sessionNotice.value = [
+        sessionNotice.value,
+        `评测结束：本 owner 仍有 ${after.length} 个 Gym 会话${
+          beforeCount === null ? '' : `（开始 ${beforeCount} 个）`
+        }。`,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    }
   }
 }
 </script>
@@ -1228,6 +1455,78 @@ const runEvaluation = async (): Promise<void> => {
 
 .bev-policy input {
   accent-color: var(--accent);
+}
+
+.bev-policy.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.bev-inline-number {
+  width: 48px;
+  margin: 0 3px;
+  padding: 1px 4px;
+  background: var(--bg-inset);
+  color: var(--text-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color-scheme: dark;
+}
+
+.bev-run-options {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.bev-field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.bev-field-inline select {
+  padding: 3px 6px;
+  background: var(--bg-inset);
+  color: var(--text-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color-scheme: dark;
+}
+
+.bev-budget {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bev-budget-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.bev-budget-item span {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.bev-budget-item strong {
+  font-size: 13px;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.bev-run-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .bev-primary-btn {

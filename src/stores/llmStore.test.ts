@@ -525,10 +525,134 @@ describe('LLM store · 凭证类型与模型列表', () => {
 })
 
 /**
- * 托管模式：请求改走后端。
+ * 批量评测通道：只走托管、独立计数、usage 透传、冷却直接失败。
  *
- * ⚠️ 自带 Key 那条路的行为一个字都不能变——这些用例就是守着这条线的。
+ * ⚠️ 这里守着「评测不挤占交互 60 次」这条线：evaluationCallCount 与 callCount
+ * 必须各记各的账。
  */
+describe('LLM store · 批量评测通道', () => {
+  const messages = [{ role: 'user' as const, content: '给一个力' }]
+
+  /** 托管后端替身：密钥库 + 完成接口 */
+  const backend = (complete: unknown) => {
+    let completeCalls = 0
+    const mock = vi.fn(async (url: string) => {
+      const target = String(url)
+      if (target.endsWith('/api/llm/keys')) {
+        return jsonResponse([{ providerId: 'minimax', configured: true }])
+      }
+      if (target.endsWith('/api/llm/complete')) {
+        completeCalls += 1
+        if (complete instanceof Error) throw complete
+        return jsonResponse(complete)
+      }
+      return jsonResponse({}, 404)
+    })
+    return { mock, completeCalls: () => completeCalls }
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('直连模式：拒绝评测调用，不偷偷用浏览器 key', async () => {
+    const store = useLlmStore()
+    store.applyKey(FAKE_KEY)
+    const { mock } = backend({ content: '{}' })
+    vi.stubGlobal('fetch', mock)
+
+    const result = await store.invokeForEvaluation(messages, 100)
+
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('托管')
+    expect(mock).not.toHaveBeenCalled()
+  })
+
+  it('托管模式：usage 原样透传，evaluationCallCount 独立累加', async () => {
+    const store = useLlmStore()
+    const { mock } = backend({
+      content: '{"forceX": 1, "forceZ": 0}',
+      providerId: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      usage: { prompt_tokens: 12, completion_tokens: 3 },
+    })
+    vi.stubGlobal('fetch', mock)
+    await store.setHostingMode('hosted')
+
+    const result = await store.invokeForEvaluation(messages, 100)
+
+    expect(result.ok).toBe(true)
+    expect(result.usage).toEqual({ promptTokens: 12, completionTokens: 3 })
+    expect(store.evaluationCallCount).toBe(1)
+    // 交互通道的次数一动不动
+    expect(store.callCount).toBe(0)
+  })
+
+  it('评测失败后进入冷却：下一次立即返回「冷却中」，不再出网', async () => {
+    const store = useLlmStore()
+    const { mock, completeCalls } = backend(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', mock)
+    await store.setHostingMode('hosted')
+
+    const first = await store.invokeForEvaluation(messages, 100)
+    expect(first.ok).toBe(false)
+    expect(first.error).toContain('后端不可达')
+
+    const second = await store.invokeForEvaluation(messages, 100)
+    expect(second.ok).toBe(false)
+    expect(second.error).toContain('冷却中')
+    expect(completeCalls()).toBe(1)
+  })
+
+  it('后端 429：把配额文案原样转成可读错误', async () => {
+    const store = useLlmStore()
+    // 429 响应需要非 2xx，单独包一层
+    const quotaMock = vi.fn(async (url: string) => {
+      const target = String(url)
+      if (target.endsWith('/api/llm/keys')) {
+        return jsonResponse([{ providerId: 'minimax', configured: true }])
+      }
+      if (target.endsWith('/api/llm/complete')) {
+        return jsonResponse(
+          { error: { code: 'llm_quota_exceeded', message: '今日调用次数已用完', detail: null } },
+          429,
+        )
+      }
+      return jsonResponse({}, 404)
+    })
+    vi.stubGlobal('fetch', quotaMock)
+    await store.setHostingMode('hosted')
+
+    const result = await store.invokeForEvaluation(messages, 100)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('今日调用次数已用完')
+  })
+
+  it('resetEvaluationBudget 重置计数并接受新上限', async () => {
+    const store = useLlmStore()
+    const { mock, completeCalls } = backend({ content: '{}', providerId: 'minimax' })
+    vi.stubGlobal('fetch', mock)
+    await store.setHostingMode('hosted')
+
+    store.resetEvaluationBudget(1)
+    expect((await store.invokeForEvaluation(messages, 100)).ok).toBe(true)
+    const blocked = await store.invokeForEvaluation(messages, 100)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('评测的调用上限')
+    expect(completeCalls()).toBe(1)
+
+    store.resetEvaluationBudget()
+    expect(store.evaluationCallCount).toBe(0)
+    expect((await store.invokeForEvaluation(messages, 100)).ok).toBe(true)
+  })
+})
+
 describe('LLM store · 托管模式', () => {
   /** 一个"长得像密钥"的假 key——仓库里不允许出现真密钥 */
   const HOSTED_KEY = 'sk-hosted-secret-value' // secret-scan: allow

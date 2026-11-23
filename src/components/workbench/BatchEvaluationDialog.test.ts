@@ -10,6 +10,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import BatchEvaluationDialog from './BatchEvaluationDialog.vue'
 import { useGymEvaluationStore } from '@/stores/gymEvaluationStore'
+import { useLlmStore } from '@/stores/llmStore'
 import { summarizeGymEvalResults } from '@/services/gym/evaluate'
 import type { GymEvalRunResult } from '@/stores/gymEvaluationStore'
 
@@ -184,6 +185,129 @@ describe('BatchEvaluationDialog', () => {
     // 比例控制相对恒定推到基准的 Δ：步数 -4、成功率 ±0%
     expect(wrapper.text()).toContain('-4')
     expect(wrapper.find('.bev-matrix-table').exists()).toBe(true)
+    // rule-only 结果不渲染 LLM 指标行
+    expect(wrapper.text()).not.toContain('LLM 调用数')
+    expect(wrapper.text()).not.toContain('回落率')
+
+    wrapper.unmount()
+  })
+})
+
+describe('BatchEvaluationDialog · LLM 策略与并发', () => {
+  const hostedFetch = (keys: Array<{ providerId: string; configured: boolean }>) =>
+    vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/gym/sessions') return jsonResponse([])
+      if (path === '/api/llm/keys') return jsonResponse(keys)
+      return jsonResponse({ error: { code: 'http_error', message: `意外路径 ${path}` } }, 500)
+    })
+
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('直连模式：LLM 策略复选框禁用并提示先托管 Key', async () => {
+    vi.stubGlobal('fetch', hostedFetch([]))
+    const pinia = createPinia()
+    seedSuite(pinia)
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const checkbox = wrapper.find('[data-test="llm-policy"]')
+    expect(checkbox.exists()).toBe(true)
+    expect(checkbox.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('先在后端托管 Key')
+
+    wrapper.unmount()
+  })
+
+  it('托管模式且预算超 240：开始按钮禁用并给出预算错误', async () => {
+    vi.stubGlobal('fetch', hostedFetch([{ providerId: 'minimax', configured: true }]))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const llmStore = useLlmStore()
+    await llmStore.setHostingMode('hosted')
+
+    // 5 个任务 × maxSteps 300 ÷ N=5 = 300 次调用，超过整批 240 硬上限
+    const tasks = Array.from({ length: 5 }, (_, index) => ({
+      name: `任务 ${index + 1}`,
+      scene: { objects: [{ uuid: 'agent-1', type: 'cube' }] },
+      target: { x: 3, z: 0 },
+      maxSteps: 300,
+    }))
+    useGymEvaluationStore().createSuite({ name: '超预算套件', tasks })
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const checkbox = wrapper.find('[data-test="llm-policy"]')
+    expect(checkbox.attributes('disabled')).toBeUndefined()
+    await checkbox.setValue(true)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="llm-budget"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('300 次')
+    expect(wrapper.find('[data-test="budget-error"]').exists()).toBe(true)
+    expect(wrapper.find('.bev-run-btn').attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+  })
+
+  it('运行中显示取消按钮，点击后进入「取消中…」', async () => {
+    vi.stubGlobal('fetch', hostedFetch([]))
+    const pinia = createPinia()
+    seedSuite(pinia)
+    const evaluation = useGymEvaluationStore()
+    evaluation.running = true
+    evaluation.progress = { completed: 0, total: 2, currentTaskName: '任务 1', currentPolicyId: 'constant' }
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const cancel = wrapper.find('[data-test="cancel-btn"]')
+    expect(cancel.exists()).toBe(true)
+    expect(cancel.text()).toBe('取消')
+    await cancel.trigger('click')
+
+    expect(wrapper.find('[data-test="cancel-btn"]').text()).toBe('取消中…')
+
+    wrapper.unmount()
+  })
+
+  it('开跑前会话数 ≥24：拒绝启动并给出可读提示', async () => {
+    const sessions = Array.from({ length: 24 }, (_, index) => ({
+      sessionId: `sess-${index}`,
+      agentUuid: 'agent-1',
+      step: 0,
+      maxSteps: 100,
+      terminated: false,
+      truncated: false,
+    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = new URL(String(input), 'http://localhost').pathname
+        if (path === '/api/gym/sessions') return jsonResponse(sessions)
+        return jsonResponse({}, 500)
+      }),
+    )
+    const pinia = createPinia()
+    seedSuite(pinia)
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    await wrapper.find('.bev-run-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('24 个 Gym 会话')
+    expect(useGymEvaluationStore().running).toBe(false)
 
     wrapper.unmount()
   })

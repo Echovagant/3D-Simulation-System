@@ -267,6 +267,30 @@ describe('proposeForceAction（mock invoke）', () => {
     if (!empty.ok) expect(empty.error).toContain('空内容')
   })
 
+  it('成功结果原样带回 usage 与 latencyMs（评测指标用）', async () => {
+    const invoke = vi.fn(async () => ({
+      ok: true,
+      content: '{"forceX": 2, "forceZ": 0}',
+      usage: { promptTokens: 9, completionTokens: 2 },
+    }))
+    const result = await proposeForceAction(snapshot, { invoke })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.usage).toEqual({ promptTokens: 9, completionTokens: 2 })
+    expect(typeof result.latencyMs).toBe('number')
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('失败结果不带 usage / latencyMs', async () => {
+    const invoke = vi.fn(async () => ({ ok: false, content: '', error: '冷却中' }))
+    const result = await proposeForceAction(snapshot, { invoke })
+
+    expect(result.ok).toBe(false)
+    expect(result).not.toHaveProperty('usage')
+    expect(result).not.toHaveProperty('latencyMs')
+  })
+
   it('invoke 本身抛异常也不炸穿：兜成一句可读的失败', async () => {
     const invoke = vi.fn(async () => {
       throw new Error('网络断了')

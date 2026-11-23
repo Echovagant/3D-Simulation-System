@@ -28,8 +28,11 @@ export const MAX_GYM_TASK_SUITES = 20
 /** 最多保留的评测运行次数 */
 export const MAX_GYM_EVAL_RUNS = 50
 
-/** 基线策略：恒定推力 / 比例控制（都是只用观测的规则，不调 LLM） */
-export type GymEvalPolicyId = 'constant' | 'proportional'
+/** 基线规则策略：恒定推力 / 比例控制（只用观测，不调 LLM） */
+export type GymRulePolicyId = 'constant' | 'proportional'
+
+/** 评测策略：在规则策略之外增加 LLM 策略（走托管通道，每 N 步决策） */
+export type GymEvalPolicyId = GymRulePolicyId | 'llm'
 
 /** 一个评测任务：场景文档 + 目标点 + 回合上限 + 可选物理参数 */
 export interface GymTask {
@@ -63,8 +66,21 @@ export interface GymEvalRunResult {
   wallClockMs: number
   /** 终局时的水平距离（米）；运行失败没有有效观测时为 null */
   finalDistance?: number | null
-  /** 非空表示这次运行失败（后端不可达 / 422 / 清理失败等） */
+  /** 非空表示这次运行失败（后端不可达 / 422 / 清理失败 / 取消等） */
   error: string | null
+  /** LLM 策略专用指标；规则策略的结果里不出现这些字段 */
+  llmCalls?: number
+  promptTokens?: number
+  completionTokens?: number
+  fallbackSteps?: number
+  /** 回落步数 / 实际步数；0~1 */
+  fallbackRate?: number
+  clampedActions?: number
+  budgetExhausted?: boolean
+  /** 从第几步开始降级（null = 全程没降级） */
+  degradedAtStep?: number | null
+  /** 软取消（未开始或中途停止） */
+  canceled?: boolean
 }
 
 /** 按策略汇总 */
@@ -80,6 +96,12 @@ export interface GymEvalPolicySummary {
   avgReward: number
   /** 平均耗时只统计无错误的运行（毫秒） */
   avgLatencyMs: number
+  /** 以下 LLM 指标只在存在带 LLM 指标的运行时出现 */
+  llmRuns?: number
+  avgLlmCalls?: number
+  avgPromptTokens?: number
+  avgCompletionTokens?: number
+  avgFallbackRate?: number
 }
 
 /** 一次批量评测的汇总 */
@@ -137,7 +159,7 @@ const createGymId = (prefix: string): string => {
 }
 
 const isPolicyId = (value: unknown): value is GymEvalPolicyId =>
-  value === 'constant' || value === 'proportional'
+  value === 'constant' || value === 'proportional' || value === 'llm'
 
 const sanitizeTask = (raw: unknown): GymTask | null => {
   if (!isRecord(raw)) return null
@@ -191,6 +213,28 @@ const sanitizeResult = (raw: unknown): GymEvalRunResult | null => {
     typeof raw.finalDistance === 'number' && Number.isFinite(raw.finalDistance)
       ? Math.max(0, raw.finalDistance)
       : null
+
+  // LLM 指标按「有没有 llmCalls」整组保留；旧记录没有这组字段，读回后依然没有
+  const hasLlmMetrics = typeof raw.llmCalls === 'number' && Number.isFinite(raw.llmCalls)
+  const llmMetrics: Partial<GymEvalRunResult> = hasLlmMetrics
+    ? {
+        llmCalls: clampInt(raw.llmCalls, 0, 1_000_000, 0),
+        promptTokens: clampInt(raw.promptTokens, 0, 1_000_000_000, 0),
+        completionTokens: clampInt(raw.completionTokens, 0, 1_000_000_000, 0),
+        fallbackSteps: clampInt(raw.fallbackSteps, 0, 1_000_000, 0),
+        fallbackRate: Math.min(
+          1,
+          Math.max(0, finiteOr(raw.fallbackRate, 0)),
+        ),
+        clampedActions: clampInt(raw.clampedActions, 0, 1_000_000, 0),
+        budgetExhausted: raw.budgetExhausted === true,
+        degradedAtStep:
+          typeof raw.degradedAtStep === 'number' && Number.isFinite(raw.degradedAtStep)
+            ? Math.max(0, Math.round(raw.degradedAtStep))
+            : null,
+      }
+    : {}
+
   return {
     taskId: typeof raw.taskId === 'string' ? raw.taskId : '',
     taskName: sanitizeName(raw.taskName, '未命名任务'),
@@ -200,6 +244,8 @@ const sanitizeResult = (raw: unknown): GymEvalRunResult | null => {
     totalReward: finiteOr(raw.totalReward, 0),
     wallClockMs: Math.max(0, finiteOr(raw.wallClockMs, 0)),
     finalDistance,
+    ...llmMetrics,
+    ...(raw.canceled === true ? { canceled: true } : {}),
     error: typeof raw.error === 'string' && raw.error ? raw.error : null,
   }
 }

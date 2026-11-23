@@ -21,6 +21,13 @@ export interface LlmConfig {
   explainMaxTokens: number
   /** 一次会话内最多允许的 LLM 调用次数（防止意外烧钱） */
   maxCallsPerSession: number
+  /**
+   * 批量评测通道单次会话的调用上限。
+   *
+   * ⚠️ 它只是前端 UI 护栏，**不是**配额权威：真正的额度与计量在后端
+   * （`BACKEND_LLM_QUOTA_PER_DAY`）。评测与交互各记各的账，互不挤占。
+   */
+  evaluationCallsPerSession: number
   /** 两次调用之间的最小间隔（毫秒）——控制器的思考频率 */
   minIntervalMs: number
   /** 失败后的冷却时间（毫秒）：这段时间内不再重试 */
@@ -40,6 +47,7 @@ export const llmConfig: LlmConfig = {
   controllerMaxTokens: 512,
   explainMaxTokens: 400,
   maxCallsPerSession: 60,
+  evaluationCallsPerSession: 1000,
   minIntervalMs: 1500,
   cooldownMs: 5000,
   sceneGenTimeoutMs: 60000,

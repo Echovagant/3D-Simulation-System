@@ -296,10 +296,10 @@ describe('评测留档 —— 上限与坏数据', () => {
           suiteId: 'suite-1',
           suiteName: '套件',
           createdAt: '2026-01-01T00:00:00.000Z',
-          policies: ['constant', 'llm'],
+          policies: ['constant', 'random'],
           results: [
             makeResult({ policyId: 'constant', success: true }),
-            { ...makeResult(), policyId: 'llm' },
+            { ...makeResult(), policyId: 'random' },
           ],
           summary: { totalRuns: 99 },
           wallClockMs: 100,
@@ -338,6 +338,109 @@ describe('评测留档 —— 上限与坏数据', () => {
 
     expect(fresh.lastResults).toHaveLength(1)
     expect(fresh.lastSummary?.totalRuns).toBe(1)
+  })
+})
+
+describe('LLM 评测结果 —— 往返与汇总', () => {
+  const llmResult = (overrides: Partial<GymEvalRunResult> = {}): GymEvalRunResult => ({
+    ...makeResult(),
+    policyId: 'llm',
+    llmCalls: 3,
+    promptTokens: 120,
+    completionTokens: 30,
+    fallbackSteps: 2,
+    fallbackRate: 0.5,
+    clampedActions: 1,
+    budgetExhausted: false,
+    degradedAtStep: 2,
+    ...overrides,
+  })
+
+  it('finishRun / listRuns 往返不丢 LLM 字段，sanitize 收敛越界值', () => {
+    const store = useGymEvaluationStore()
+    store.finishRun({
+      suite: { id: 'suite-llm', name: 'LLM 套件', tasks: [makeTask()] },
+      policies: ['llm'],
+      results: [
+        llmResult({ fallbackRate: 2, budgetExhausted: true, degradedAtStep: 4 }),
+        llmResult({ taskId: 'task-2', llmCalls: -5, fallbackRate: -1 }),
+      ],
+      wallClockMs: 500,
+    })
+
+    const [first, second] = store.lastResults
+    expect(first).toMatchObject({
+      policyId: 'llm',
+      llmCalls: 3,
+      promptTokens: 120,
+      completionTokens: 30,
+      fallbackSteps: 2,
+      fallbackRate: 1,
+      clampedActions: 1,
+      budgetExhausted: true,
+      degradedAtStep: 4,
+    })
+    expect(second.llmCalls).toBe(0)
+    expect(second.fallbackRate).toBe(0)
+
+    // 重新打开：字段原样回来
+    setActivePinia(createPinia())
+    const fresh = useGymEvaluationStore()
+    const [run] = fresh.listRuns()
+    expect(run.results[0]).toMatchObject({
+      llmCalls: 3,
+      promptTokens: 120,
+      completionTokens: 30,
+      fallbackRate: 1,
+      budgetExhausted: true,
+      degradedAtStep: 4,
+    })
+  })
+
+  it('汇总按策略给出 LLM 均值；旧记录没有这组字段', () => {
+    const store = useGymEvaluationStore()
+    store.finishRun({
+      suite: { id: 'suite-llm', name: 'LLM 套件', tasks: [makeTask()] },
+      policies: ['llm', 'constant'],
+      results: [
+        llmResult({ taskId: 't1', llmCalls: 2, promptTokens: 100, completionTokens: 20, fallbackRate: 0 }),
+        llmResult({ taskId: 't2', llmCalls: 4, promptTokens: 200, completionTokens: 40, fallbackRate: 1 }),
+        makeResult({ policyId: 'constant' }),
+      ],
+      wallClockMs: 500,
+    })
+
+    const llmSummary = store.lastSummary?.byPolicy.find((row) => row.policyId === 'llm')
+    expect(llmSummary).toMatchObject({
+      llmRuns: 2,
+      avgLlmCalls: 3,
+      avgPromptTokens: 150,
+      avgCompletionTokens: 30,
+      avgFallbackRate: 0.5,
+    })
+
+    const ruleSummary = store.lastSummary?.byPolicy.find((row) => row.policyId === 'constant')
+    // 旧记录 / 规则策略没有 LLM 指标：汇总按 0 计，形状保持稳定
+    expect(ruleSummary).toMatchObject({ llmRuns: 0, avgLlmCalls: 0, avgFallbackRate: 0 })
+  })
+
+  it('软取消结果：canceled 往返保留', () => {
+    const store = useGymEvaluationStore()
+    store.finishRun({
+      suite: { id: 'suite-cancel', name: '取消套件', tasks: [makeTask()] },
+      policies: ['constant'],
+      results: [{ ...makeResult(), canceled: true, error: '已取消', steps: 0 }],
+      wallClockMs: 10,
+    })
+
+    const stored = JSON.parse(localStorage.getItem(GYM_EVAL_RESULTS_KEY) as string)
+    expect(stored[0].results[0].canceled).toBe(true)
+
+    setActivePinia(createPinia())
+    const fresh = useGymEvaluationStore()
+    const [run] = fresh.listRuns()
+    expect(run.results[0].canceled).toBe(true)
+    expect(run.results[0].error).toBe('已取消')
   })
 })
 
