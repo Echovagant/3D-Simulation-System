@@ -28,6 +28,12 @@ import {
   normalizeWorldSize,
   type SceneWorldSize,
 } from '@/config/sceneEditor'
+import {
+  computeAlignOffsets,
+  type AlignAxis,
+  type AlignBox,
+  type AlignMode,
+} from '@/utils/sceneAlign'
 
 // 仿真侧状态：播放/暂停/速度，以及由固定步长累加器推进出来的仿真时钟
 export type SimulationState = {
@@ -193,7 +199,15 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
   let isLoopActive = false
 
   // 分离状态：场景状态
+  /**
+   * 主选中对象。
+   *
+   * 多选时它是「最后点中的那个」，属性面板的单对象表单与旧调用方仍以它为准；
+   * 真正的选中集合在 `selectedObjectUuids`。
+   */
   const selectedObjectUuid = ref<string | null>(null)
+  /** 多选集合（按 objects 的排列顺序）；单选时长度为 1，未选中为空数组 */
+  const selectedObjectUuids = ref<string[]>([])
 
   /**
    * 资源中心带过来的待应用材质预设 id。
@@ -310,6 +324,12 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
   // 计算属性
   const selectedObject = computed(() => {
     return objects.value.find((item) => item.uuid === selectedObjectUuid.value) || null
+  })
+
+  /** 多选对象的实体列表（按 objects 顺序；已被删除的 uuid 自然被过滤掉） */
+  const selectedObjects = computed<SceneObject[]>(() => {
+    const selected = new Set(selectedObjectUuids.value)
+    return objects.value.filter((item) => selected.has(item.uuid))
   })
 
   // Getter方法
@@ -620,6 +640,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       visible: obj.visible !== false,
       ...(obj.color !== undefined ? { color: obj.color } : {}),
       ...(obj.material ? { material: normalizeMaterialSettings(obj.material) } : {}),
+      ...(obj.groupId ? { groupId: obj.groupId } : {}),
       physics: obj.physics
         ? {
             type: obj.physics.type,
@@ -881,6 +902,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
           rotation: objData.rotation,
           scale: objData.scale,
           visible: objData.visible !== false,
+          ...(objData.groupId ? { groupId: objData.groupId } : {}),
         })
         // 工厂是在随机出生点建体的：复位基线必须改写成存档里的位置，
         // 否则「重置模拟」会把物体送回随机出生点。
@@ -924,6 +946,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       rotation: objData.rotation,
       scale: objData.scale,
       visible: objData.visible !== false,
+      ...(objData.groupId ? { groupId: objData.groupId } : {}),
     })
     return true
   }
@@ -968,6 +991,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
           rotation: objData.rotation,
           scale: objData.scale,
           visible: objData.visible !== false,
+          ...(objData.groupId ? { groupId: objData.groupId } : {}),
         })
         setInitialTransform(restored.uuid, {
           position: objData.position,
@@ -1002,6 +1026,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       rotation: objData.rotation,
       scale: objData.scale,
       visible: objData.visible !== false,
+      ...(objData.groupId ? { groupId: objData.groupId } : {}),
     })
     // 复位基线就是存档里的位置：模型没有「随机出生点」这一步，
     // 但基线必须显式对齐，否则以后改动建体流程时基线会悄悄跑偏。
@@ -1140,6 +1165,8 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       restitution?: number
       threeObject?: THREE.Object3D
       modelId?: string
+      /** 逻辑分组 id；缺省表示未分组 */
+      groupId?: string
     },
     mass: number = DEFAULT_OBJECT_MASS,
   ) => {
@@ -1156,6 +1183,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       ...(objectData.material
         ? { material: normalizeMaterialSettings(objectData.material) }
         : {}),
+      ...(objectData.groupId ? { groupId: objectData.groupId } : {}),
       // three 对象必须在**写入 store 的那一刻**就 markRaw：
       // 只在读取处包一层 toRaw() 能修症状，但对象仍会被深度代理，性能问题还在。
       // 只标记 threeObject 本身，不标记整条 SceneObject（其余字段仍需可追踪）。
@@ -1206,12 +1234,133 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     return object // 返回添加的对象，方便后续处理
   }
 
-  // 设置选中对象（保持原有）
-  const setSelectedObject = (uuid: string | null) => {
-    selectedObjectUuid.value = uuid
+  /**
+   * 目标对象所在组的全部成员；没有分组时只有它自己。
+   *
+   * 分组是**逻辑分组**：成员各自保留刚体，只是选择与批量变换一起走。
+   */
+  const groupMembersOf = (target: SceneObject): string[] => {
+    if (!target.groupId) return [target.uuid]
+    return objects.value
+      .filter((item) => item.groupId === target.groupId)
+      .map((item) => item.uuid)
   }
 
-  // 从场景中移除对象（扩展原有removeSelectedObject，支持按ID删除）
+  /**
+   * 设置选中对象。
+   *
+   * - `uuid` 为空：清空选择（点空白处）；
+   * - `additive`：Ctrl/Cmd/Shift 点击，切换该对象（或其所在组）的选中状态；
+   * - 否则单选；若对象属于某个组，自动选中同组全部成员。
+   */
+  const setSelectedObject = (
+    uuid: string | null,
+    options: { additive?: boolean } = {},
+  ) => {
+    if (!uuid) {
+      selectedObjectUuids.value = []
+      selectedObjectUuid.value = null
+      return
+    }
+
+    const target = objects.value.find((item) => item.uuid === uuid)
+    if (!target) {
+      // uuid 指向不存在的对象：按「清空」处理，避免悬空选中
+      selectedObjectUuids.value = []
+      selectedObjectUuid.value = null
+      return
+    }
+
+    const related = groupMembersOf(target)
+
+    if (!options.additive) {
+      selectedObjectUuids.value = related
+      selectedObjectUuid.value = uuid
+      return
+    }
+
+    const selected = new Set(selectedObjectUuids.value)
+    const allSelected = related.every((member) => selected.has(member))
+    if (allSelected) related.forEach((member) => selected.delete(member))
+    else related.forEach((member) => selected.add(member))
+
+    // 按 objects 顺序保存：列表渲染、退出多选都按同一口径取
+    selectedObjectUuids.value = objects.value
+      .filter((item) => selected.has(item.uuid))
+      .map((item) => item.uuid)
+    selectedObjectUuid.value = selected.has(uuid)
+      ? uuid
+      : (selectedObjectUuids.value[selectedObjectUuids.value.length - 1] ?? null)
+  }
+
+  /** 直接设置多选集合（按 objects 顺序收敛，忽略不存在的 uuid） */
+  const setSelection = (uuids: string[]) => {
+    const selected = new Set(uuids)
+    selectedObjectUuids.value = objects.value
+      .filter((item) => selected.has(item.uuid))
+      .map((item) => item.uuid)
+    selectedObjectUuid.value = selectedObjectUuids.value[0] ?? null
+  }
+
+  /** 退出多选：收敛到主选中对象；没有主选中就清空 */
+  const exitMultiSelection = () => {
+    const primary = selectedObjectUuid.value
+    if (!primary || !objects.value.some((item) => item.uuid === primary)) {
+      setSelectedObject(null)
+      return
+    }
+    selectedObjectUuids.value = [primary]
+    selectedObjectUuid.value = primary
+  }
+
+  /** 生成一个不会与现有分组冲突的 id */
+  const createGroupId = (): string => {
+    const taken = new Set(
+      objects.value.map((item) => item.groupId).filter((value): value is string => Boolean(value)),
+    )
+    const base = `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    let candidate = base
+    let suffix = 1
+    while (taken.has(candidate)) {
+      candidate = `${base}-${suffix}`
+      suffix += 1
+    }
+    return candidate
+  }
+
+  /** 给当前多选对象写同一个 groupId；少于两个对象时返回 null */
+  const groupSelected = (): string | null => {
+    const uuids = selectedObjectUuids.value.filter((uuid) =>
+      objects.value.some((item) => item.uuid === uuid),
+    )
+    if (uuids.length < 2) return null
+
+    pushHistory('分组')
+    const groupId = createGroupId()
+    uuids.forEach((uuid) => updateObject(uuid, { groupId }))
+    return groupId
+  }
+
+  /** 取消当前选择涉及的分组；没有可取消的分组时返回 false */
+  const ungroupSelected = (): boolean => {
+    const selected = new Set(selectedObjectUuids.value)
+    const groupIds = new Set(
+      objects.value
+        .filter((item) => selected.has(item.uuid) && item.groupId)
+        .map((item) => item.groupId as string),
+    )
+    if (groupIds.size === 0) return false
+
+    pushHistory('取消分组')
+    // 用快照遍历：updateObject 会整体替换 objects 数组
+    const members = objects.value.filter(
+      (item) => item.groupId && groupIds.has(item.groupId),
+    )
+    members.forEach((item) => updateObject(item.uuid, { groupId: undefined }))
+    return true
+  }
+
+  /** 从场景中移除对象（扩展原有removeSelectedObject，支持按ID删除） */
   const removeObject = (uuid: string) => {
     const targetIndex = objects.value.findIndex((item) => item.uuid === uuid)
 
@@ -1243,9 +1392,12 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     // 初始变换账本与 objects 同生共死
     initialTransforms.delete(target.uuid)
 
-    // 如果删除的是选中对象，重置选中状态
+    // 选中集合里去掉被删对象；主选中被删时退到剩余集合的最后一个
+    // （同组其他成员保留 groupId，组空后自然消失）
+    selectedObjectUuids.value = selectedObjectUuids.value.filter((id) => id !== uuid)
     if (selectedObjectUuid.value === uuid) {
-      selectedObjectUuid.value = null
+      selectedObjectUuid.value =
+        selectedObjectUuids.value[selectedObjectUuids.value.length - 1] ?? null
     }
   }
 
@@ -1255,6 +1407,48 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       removeObject(selectedObjectUuid.value)
     }
   }
+
+  /** 删除当前多选的全部对象（分组不连带：组内成员删掉后其余保留 groupId） */
+  const removeSelectedObjects = () => {
+    const uuids = [...selectedObjectUuids.value]
+    uuids.forEach((uuid) => removeObject(uuid))
+  }
+
+  /**
+   * 按轴对齐当前多选对象。
+   *
+   * 以各对象的**世界包围盒**为基准：min 对齐整体最小值、max 对齐整体最大值、
+   * center 对齐整体中轴。对齐会更新 mesh 位置、`SceneObject.position` 与
+   * 初始变换账本，并通过 `update-transform` 让刚体跟上；每次对齐记一次历史。
+   */
+  const alignSelected = (axis: AlignAxis, mode: AlignMode): boolean => {
+    const selected = selectedObjects.value.filter((item) => item.threeObject)
+    if (selected.length < 2) return false
+
+    const alignBoxes: AlignBox[] = selected.map((item) => {
+      const box = new THREE.Box3().setFromObject(item.threeObject as THREE.Object3D)
+      return {
+        min: { x: box.min.x, y: box.min.y, z: box.min.z },
+        max: { x: box.max.x, y: box.max.y, z: box.max.z },
+      }
+    })
+    const offsets = computeAlignOffsets(alignBoxes, axis, mode)
+
+    pushHistory('对齐对象')
+    selected.forEach((item, index) => {
+      const mesh = item.threeObject as THREE.Object3D
+      const offset = offsets[index]
+      const position = {
+        x: mesh.position.x + offset.x,
+        y: mesh.position.y + offset.y,
+        z: mesh.position.z + offset.z,
+      }
+      updateObject(item.uuid, { position })
+      setInitialTransform(item.uuid, { position })
+    })
+    return true
+  }
+
 
   /**
    * 更新对象属性（用户编辑路径）。
@@ -1410,6 +1604,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     objects.value = []
     initialTransforms.clear()
     selectedObjectUuid.value = null
+    selectedObjectUuids.value = []
     simulationState.isPlaying = false
   }
 
@@ -1452,9 +1647,11 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
   return {
     // 状态
     selectedObjectUuid,
+    selectedObjectUuids,
     objects,
     currentScene,
     selectedObject,
+    selectedObjects,
     worldSize,
     viewTarget,
     /** 资源中心带过来的待应用材质预设 id（sessionStorage 兜底） */
@@ -1498,8 +1695,14 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     addObject,
     setInitialTransform,
     setSelectedObject,
+    setSelection,
+    exitMultiSelection,
+    groupSelected,
+    ungroupSelected,
+    alignSelected,
     removeObject,
     removeSelectedObject,
+    removeSelectedObjects,
     updateObject,
     updateRendererSize,
     getScreenshot,

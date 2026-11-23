@@ -1,14 +1,42 @@
 <template>
   <!-- 这是Three.js渲染的容器，画布会通过JS动态挂载到这个div中 -->
-  <div class="viewport-container" ref="containerRef"></div>
+  <div class="viewport-container" ref="containerRef">
+    <!-- 变换工具条：选择模式保持原有拖拽，其余模式挂 TransformControls -->
+    <div
+      class="viewport-mode-toolbar"
+      role="toolbar"
+      aria-label="变换工具"
+      @pointerdown.stop
+      @click.stop
+    >
+      <button
+        v-for="tool in TRANSFORM_TOOLS"
+        :key="tool.mode"
+        type="button"
+        class="viewport-mode-button"
+        :class="{ active: transformMode === tool.mode }"
+        :aria-pressed="transformMode === tool.mode"
+        :title="tool.hint"
+        @click="setTransformMode(tool.mode)"
+      >
+        {{ tool.label }}
+      </button>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, nextTick, type Ref } from 'vue'
 import * as THREE from 'three'
 import type { Scene, Camera, WebGLRenderer, Object3D } from 'three'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls'
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
 import type { SceneDocument } from '@/types'
+import {
+  applyPivotDelta,
+  type GizmoMode,
+  type TransformTriple,
+} from '@/utils/sceneTransform'
 
 // 定义相机更新事件的数据类型
 interface CameraUpdateData {
@@ -43,7 +71,7 @@ const props = defineProps<{
 
 // 声明事件类型
 const emit = defineEmits<{
-  (e: 'viewport-click', object: Object3D | null): void
+  (e: 'viewport-click', object: Object3D | null, additive: boolean): void
   (e: 'update-camera', cameraData: CameraUpdateData): void
   (e: 'performance-warning', warning: PerformanceWarning): void
 }>()
@@ -89,6 +117,67 @@ const DRAG_THRESHOLD_PX = 4
 let pressStart: { x: number; y: number } | null = null
 /** 刚拖过相机/物体：抑制随后补发的 click，避免转完视角把选中清掉 */
 let suppressNextClick = false
+
+/**
+ * 视图交互模式。
+ *
+ * 默认「选择」保持既有行为（点选 + 按住水平拖动）；其余模式挂 TransformControls。
+ * 指针事件由本组件在捕获阶段接管，而不是让 TransformControls 自己监听画布：
+ * 这样抓到轴柄的那一下不会漏给 OrbitControls，松手后相机又能正常转。
+ */
+type TransformMode = 'select' | GizmoMode
+
+const TRANSFORM_TOOLS: Array<{ mode: TransformMode; label: string; hint: string }> = [
+  { mode: 'select', label: '选择', hint: '点选与拖动物体' },
+  { mode: 'translate', label: '移动', hint: '沿轴移动选中对象' },
+  { mode: 'rotate', label: '旋转', hint: '绕轴旋转选中对象' },
+  { mode: 'scale', label: '缩放', hint: '缩放选中对象（多选为等比）' },
+]
+
+const transformMode = ref<TransformMode>('select')
+
+/**
+ * gizmo 拖拽状态。
+ *
+ * 单选时 TransformControls 直接挂在 mesh 上；多选时挂在一个临时 pivot 上，
+ * 松手前用 `items`（拖动开始的变换快照）把 pivot 的变化摊到每个对象。
+ */
+interface GizmoDragState {
+  pointerId: number
+  mode: GizmoMode
+  beforeDocument: SceneDocument
+  moved: boolean
+  wasPaused: boolean
+  usesPivot: boolean
+  pivotStart: TransformTriple | null
+  items: Array<{ uuid: string; start: TransformTriple }>
+}
+
+let transformControls: TransformControls | null = null
+let gizmoHelper: THREE.Object3D | null = null
+let gizmoPivot: THREE.Object3D | null = null
+let gizmoDrag: GizmoDragState | null = null
+
+/** 判断事件是否来自视口内的界面元素（模式工具条），这些不该触发拾取/拖拽 */
+const isUiTarget = (target: EventTarget | null): boolean =>
+  target instanceof Element && Boolean(target.closest('.viewport-mode-toolbar'))
+
+/** 屏幕坐标 → 归一化设备坐标 */
+const toNdc = (clientX: number, clientY: number): { x: number; y: number } | null => {
+  const rect = containerRef.value?.getBoundingClientRect()
+  if (!rect || rect.width <= 0 || rect.height <= 0) return null
+  return {
+    x: ((clientX - rect.left) / rect.width) * 2 - 1,
+    y: -((clientY - rect.top) / rect.height) * 2 + 1,
+  }
+}
+
+/** 读一份对象的当前变换（世界空间；对象都直接挂在 scene 下） */
+const readTransform = (object: THREE.Object3D): TransformTriple => ({
+  position: { x: object.position.x, y: object.position.y, z: object.position.z },
+  rotation: { x: object.rotation.x, y: object.rotation.y, z: object.rotation.z },
+  scale: { x: object.scale.x, y: object.scale.y, z: object.scale.z },
+})
 
 // Pinia store 是全局单例，直接取用（与 Toolbar.vue 的写法一致）
 const sceneEditorStore = useSceneEditorStore()
@@ -248,11 +337,234 @@ const stopRendering = () => {
   }
 }
 
+// ── TransformControls（移动 / 旋转 / 缩放） ──────────────────────────────
+
+/** TransformControls 的公开方法只认 NDC 坐标；这里造一个最小的指针对象 */
+const gizmoPointer = (clientX: number, clientY: number, button: number): PointerEvent | null => {
+  const ndc = toNdc(clientX, clientY)
+  if (!ndc) return null
+  return { x: ndc.x, y: ndc.y, button } as unknown as PointerEvent
+}
+
+/** 多选时承载 gizmo 的临时 pivot：无几何体，不会被射线拾取，也不会进场景导出 */
+const ensureGizmoPivot = (scene: THREE.Scene): THREE.Object3D => {
+  if (!gizmoPivot) {
+    gizmoPivot = new THREE.Object3D()
+    gizmoPivot.name = '__gizmo-pivot__'
+  }
+  if (gizmoPivot.parent !== scene) {
+    gizmoPivot.parent?.remove(gizmoPivot)
+    scene.add(gizmoPivot)
+  }
+  return gizmoPivot
+}
+
+const removeGizmoPivot = () => {
+  if (!gizmoPivot) return
+  gizmoPivot.parent?.remove(gizmoPivot)
+  gizmoPivot = null
+}
+
+/** 卸载 gizmo：detach + 从场景移除辅助对象 + dispose 几何/材质 */
+const disposeTransformControls = () => {
+  if (transformControls) {
+    try {
+      transformControls.detach()
+    } catch {
+      // detach 失败不该阻断清理
+    }
+    transformControls.dispose()
+    transformControls = null
+  }
+  if (gizmoHelper) {
+    gizmoHelper.parent?.remove(gizmoHelper)
+    gizmoHelper = null
+  }
+}
+
+/** 当前模式/选择变化后，把 gizmo 重新挂到正确的对象上 */
+const syncTransformControls = () => {
+  if (gizmoDrag) return
+
+  const scene = props.scene
+  const camera = props.camera
+  const selected = sceneEditorStore.selectedObjects.filter((item) => item.threeObject)
+
+  if (transformMode.value === 'select' || !scene || !camera || selected.length === 0) {
+    disposeTransformControls()
+    removeGizmoPivot()
+    return
+  }
+
+  if (!transformControls) {
+    // 不传 domElement：指针事件由本组件在捕获阶段驱动，
+    // 避免 TransformControls 自己的 pointerdown 抢在 OrbitControls 之前/之后抢事件。
+    transformControls = new TransformControls(camera)
+  } else if (transformControls.camera !== camera) {
+    transformControls.camera = camera
+  }
+
+  if (!gizmoHelper) gizmoHelper = transformControls.getHelper()
+  if (gizmoHelper.parent !== scene) {
+    gizmoHelper.parent?.remove(gizmoHelper)
+    scene.add(gizmoHelper)
+  }
+
+  transformControls.setMode(transformMode.value as GizmoMode)
+
+  if (selected.length === 1) {
+    removeGizmoPivot()
+    transformControls.attach(selected[0].threeObject as THREE.Object3D)
+    return
+  }
+
+  // 多选：pivot 放在选区世界包围盒中心
+  const box = new THREE.Box3()
+  selected.forEach((item) => box.expandByObject(item.threeObject as THREE.Object3D))
+  const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3())
+  const pivot = ensureGizmoPivot(scene)
+  pivot.position.copy(center)
+  pivot.rotation.set(0, 0, 0)
+  pivot.scale.set(1, 1, 1)
+  pivot.updateMatrixWorld(true)
+  transformControls.attach(pivot)
+}
+
+/** 切换工具条模式；切换时中止进行中的 gizmo 拖拽 */
+const setTransformMode = (mode: TransformMode) => {
+  if (transformMode.value === mode) return
+  endGizmoDrag()
+  transformMode.value = mode
+  if (containerRef.value) containerRef.value.style.cursor = ''
+  syncTransformControls()
+}
+
+/** 中止进行中的 gizmo 拖拽（切换模式 / 卸载时用） */
+const endGizmoDrag = () => {
+  const state = gizmoDrag
+  if (!state) return
+  gizmoDrag = null
+  window.removeEventListener('pointermove', handleGizmoPointerMove, true)
+  window.removeEventListener('pointerup', handleGizmoPointerUp, true)
+  window.removeEventListener('pointercancel', handleGizmoPointerUp, true)
+  try {
+    transformControls?.pointerUp(null)
+  } catch {
+    // 指针对象缺失时 pointerUp 可能抛错：清理不能被它挡住
+  }
+  sceneEditorStore.simulationState.isPaused = state.wasPaused
+}
+
+/**
+ * 尝试开始 gizmo 拖拽。
+ *
+ * 返回 true 表示这一下已经归 gizmo 所有（调用方不要再做拾取/相机旋转）。
+ */
+const startGizmoDrag = (event: PointerEvent): boolean => {
+  const controls = transformControls
+  if (!controls || !controls.object || transformMode.value === 'select') return false
+
+  const pointer = gizmoPointer(event.clientX, event.clientY, event.button)
+  if (!pointer) return false
+
+  controls.pointerHover(pointer)
+  if (!controls.axis) return false
+
+  // 抓到轴柄：阻断传播，OrbitControls 收不到这一下，相机不会跟着转
+  event.stopPropagation()
+  event.preventDefault()
+  suppressNextClick = true
+
+  const selected = sceneEditorStore.selectedObjects.filter((item) => item.threeObject)
+  const usesPivot = selected.length > 1 && controls.object === gizmoPivot
+
+  gizmoDrag = {
+    pointerId: event.pointerId,
+    mode: transformMode.value as GizmoMode,
+    beforeDocument: sceneEditorStore.snapshotForHistory(),
+    moved: false,
+    wasPaused: sceneEditorStore.simulationState.isPaused,
+    usesPivot,
+    pivotStart: usesPivot ? readTransform(controls.object) : null,
+    items: selected.map((item) => ({
+      uuid: item.uuid,
+      start: readTransform(item.threeObject as THREE.Object3D),
+    })),
+  }
+
+  // 拖拽期间停物理：否则刚体每帧把 mesh 拉回去
+  sceneEditorStore.simulationState.isPaused = true
+  controls.pointerDown(pointer)
+
+  window.addEventListener('pointermove', handleGizmoPointerMove, true)
+  window.addEventListener('pointerup', handleGizmoPointerUp, true)
+  window.addEventListener('pointercancel', handleGizmoPointerUp, true)
+  return true
+}
+
+/** gizmo 拖动中：把 pivot 的变化摊到每个选中对象，并同步 store / 刚体 */
+const handleGizmoPointerMove = (event: PointerEvent) => {
+  const state = gizmoDrag
+  const controls = transformControls
+  if (!state || !controls) return
+
+  // 捕获阶段拦下 move：OrbitControls 挂在画布上，收不到就不会偷偷转相机
+  event.stopPropagation()
+  event.preventDefault()
+
+  const pointer = gizmoPointer(event.clientX, event.clientY, -1)
+  if (!pointer) return
+  controls.pointerMove(pointer)
+
+  if (!state.moved) {
+    // 第一次真正移动才入历史栈：点一下轴柄不留空撤销
+    sceneEditorStore.pushHistory('变换物体', state.beforeDocument)
+    state.moved = true
+  }
+
+  if (state.usesPivot && gizmoPivot && state.pivotStart) {
+    const results = applyPivotDelta(
+      state.items.map((item) => item.start),
+      state.pivotStart,
+      readTransform(gizmoPivot),
+      state.mode,
+    )
+    state.items.forEach((item, index) => {
+      sceneEditorStore.updateObject(item.uuid, results[index])
+    })
+    return
+  }
+
+  if (controls.object) {
+    const uuid = state.items[0]?.uuid
+    if (uuid) sceneEditorStore.updateObject(uuid, readTransform(controls.object))
+  }
+}
+
+const handleGizmoPointerUp = (event: PointerEvent) => {
+  const state = gizmoDrag
+  if (!state) return
+
+  event.stopPropagation()
+  gizmoDrag = null
+  window.removeEventListener('pointermove', handleGizmoPointerMove, true)
+  window.removeEventListener('pointerup', handleGizmoPointerUp, true)
+  window.removeEventListener('pointercancel', handleGizmoPointerUp, true)
+
+  try {
+    transformControls?.pointerUp(gizmoPointer(event.clientX, event.clientY, 0))
+  } catch {
+    // 指针对象缺失时 pointerUp 可能抛错：恢复暂停状态不能被它挡住
+  }
+  sceneEditorStore.simulationState.isPaused = state.wasPaused
+}
+
 /**
  * 处理鼠标点击：检测点击的3D物体
  */
 const handleClick = (event: MouseEvent) => {
   if (!props.scene || !props.camera || !props.renderer) return
+  if (isUiTarget(event.target)) return
 
   // 转相机或拖物体后浏览器补发的 click 不是「点选」，不能拿它改选中
   if (suppressNextClick) {
@@ -280,7 +592,11 @@ const handleClick = (event: MouseEvent) => {
 
   // 触发点击事件
   const clickedObject = intersects.length > 0 ? intersects[0].object : null
-  emit('viewport-click', clickedObject)
+  emit(
+    'viewport-click',
+    clickedObject,
+    Boolean(event.ctrlKey || event.metaKey || event.shiftKey),
+  )
 }
 
 /** 从命中的子对象往上找到 store 里登记的根对象（模型是 Group，命中是子 mesh） */
@@ -344,11 +660,16 @@ const clamp = (value: number, min: number, max: number): number =>
  */
 const handlePointerDown = (event: PointerEvent) => {
   if (event.button !== 0) return
+  // 模式工具条是界面控件，不参与 3D 拾取
+  if (isUiTarget(event.target)) return
 
   // 记录按下点：无论后面是「拖物体」还是「交给 OrbitControls 转相机」，
   // 松手后的 click 都要靠它判断是不是一次真正的点选
   pressStart = { x: event.clientX, y: event.clientY }
   suppressNextClick = false
+
+  // 移动/旋转/缩放模式：抓到轴柄就把这一下交给 gizmo，后面的拾取与相机旋转都跳过
+  if (startGizmoDrag(event)) return
 
   const hit = pickAtClient(event.clientX, event.clientY)
   if (!hit) return
@@ -356,8 +677,18 @@ const handlePointerDown = (event: PointerEvent) => {
   event.stopPropagation()
   event.preventDefault()
 
-  // 立即选中：不用等浏览器补发 click，拖动过程中属性面板就能看到
-  sceneEditorStore.setSelectedObject(hit.root.uuid)
+  // 立即选中：不用等浏览器补发 click，拖动过程中属性面板就能看到。
+  // Ctrl / Cmd / Shift 为多选切换；组内成员会自动选中整组。
+  sceneEditorStore.setSelectedObject(hit.root.uuid, {
+    additive: Boolean(event.ctrlKey || event.metaKey || event.shiftKey),
+  })
+  // 选中已经在 pointerdown 落地，浏览器补发的 click 不要再改一次
+  // （多选时若再走一遍 additive，会把自己刚加上的对象又切掉）
+  suppressNextClick = true
+
+  // 变换模式下的拖动物体交给 gizmo：旧的「按住水平拖动」只在选择模式启用
+  if (transformMode.value !== 'select') return
+  if (sceneEditorStore.selectedObjectUuids.length !== 1) return
 
   dragState = {
     uuid: hit.root.uuid,
@@ -455,9 +786,23 @@ const handleContainerPointerUp = (event: PointerEvent) => {
   pressStart = null
 }
 
-/** 悬停到可拖拽物体上时把光标换成抓取手型 */
+/** 悬停到可拖拽物体上时把光标换成抓取手型；gizmo 模式下同时刷新轴柄命中的光标 */
 const handleHover = (event: PointerEvent) => {
-  if (dragState || !containerRef.value) return
+  if (dragState || gizmoDrag || !containerRef.value) return
+  if (isUiTarget(event.target)) {
+    containerRef.value.style.cursor = ''
+    return
+  }
+
+  if (transformMode.value !== 'select' && transformControls?.object) {
+    const pointer = gizmoPointer(event.clientX, event.clientY, -1)
+    if (pointer) {
+      transformControls.pointerHover(pointer)
+      containerRef.value.style.cursor = transformControls.axis ? 'grab' : ''
+      return
+    }
+  }
+
   const hit = pickAtClient(event.clientX, event.clientY)
   containerRef.value.style.cursor = hit ? 'grab' : ''
 }
@@ -515,6 +860,9 @@ onMounted(() => {
 
     // 启动渲染循环
     startRendering()
+
+    // gizmo：挂载时按当前模式/选择同步一次（通常还没有选择，是空操作）
+    syncTransformControls()
 
     // 绑定点击事件（选中/取消选中）
     container.addEventListener('click', handleClick)
@@ -575,6 +923,11 @@ onUnmounted(() => {
     window.removeEventListener('pointercancel', handlePointerUp)
   }
 
+  // gizmo：中止拖拽、detach、移除辅助对象并 dispose
+  endGizmoDrag()
+  disposeTransformControls()
+  removeGizmoPivot()
+
   // 停止尺寸监听
   if (resizeObserver) {
     resizeObserver.disconnect()
@@ -608,6 +961,19 @@ watch(
   },
 )
 
+// 监听场景/相机/模式/选择变化：gizmo 要跟着重新挂载或卸载
+watch(
+  () => [
+    props.scene,
+    props.camera,
+    transformMode.value,
+    sceneEditorStore.selectedObjectUuids.join('|'),
+  ],
+  () => {
+    if (!gizmoDrag) syncTransformControls()
+  },
+)
+
 // 监听 store 的仿真状态
 //
 // ⚠️ 这里**只能**启动渲染，不能因为标志变 false 就停：
@@ -635,6 +1001,44 @@ watch(
   position: relative;
   background-color: var(--bg-canvas); /* 深色背景，便于区分3D物体 */
   transition: background-color 0.5s ease; /* 添加过渡效果 */
+}
+
+/* 变换工具条：贴在视口左上角，只拦截自己的点击 */
+.viewport-mode-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background-color: rgba(16, 20, 26, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  backdrop-filter: blur(6px);
+}
+
+.viewport-mode-button {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.viewport-mode-button:hover {
+  color: var(--text-1);
+  background-color: var(--bg-hover);
+}
+
+.viewport-mode-button.active {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.4);
 }
 
 /* 组件加载时的特殊样式 */

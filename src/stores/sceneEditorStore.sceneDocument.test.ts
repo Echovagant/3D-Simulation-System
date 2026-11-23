@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import * as THREE from 'three'
 import { useSceneEditorStore } from './sceneEditorStore'
+import { normalizeSceneDocument } from '@/utils/sceneDocument'
 
 /**
  * 计划 018：场景文档的存取闭环。
@@ -462,6 +463,55 @@ describe('场景文档的加载', () => {
     expect(store.objects).toHaveLength(1)
     expect(store.objects[0].threeObject?.position.x).toBe(5)
     expect(store.objects[0].threeObject?.position.y).toBe(6)
+  })
+})
+
+describe('场景文档的分组字段', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+  })
+
+  it('保存 / 加载往返保留 groupId', async () => {
+    const store = useSceneEditorStore()
+    store.addObject({ ...newObject('u1'), groupId: 'group-a' })
+    store.addObject({ ...newObject('u2'), groupId: 'group-a' })
+    store.addObject(newObject('u3'))
+
+    const id = await store.saveScene('分组场景')
+    const doc = JSON.parse(localStorage.getItem(`scene-${id}`) as string)
+    expect(doc.objects[0].groupId).toBe('group-a')
+    expect(doc.objects[1].groupId).toBe('group-a')
+    expect(doc.objects[2].groupId).toBeUndefined()
+
+    await store.loadScene(id)
+    expect(store.objects.map((obj) => obj.groupId)).toEqual(['group-a', 'group-a', undefined])
+  })
+
+  it('导入校验保留合法 groupId，忽略空白值', () => {
+    const parsed = normalizeSceneDocument({
+      id: 'doc',
+      name: '分组',
+      objects: [
+        {
+          uuid: 'a',
+          type: 'cube',
+          position: { x: 0, y: 1, z: 0 },
+          groupId: ' group-1 ',
+        },
+        {
+          uuid: 'b',
+          type: 'cube',
+          position: { x: 1, y: 1, z: 0 },
+          groupId: '   ',
+        },
+      ],
+    })
+
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.document.objects[0].groupId).toBe('group-1')
+    expect(parsed.document.objects[1].groupId).toBeUndefined()
   })
 })
 

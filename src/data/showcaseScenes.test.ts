@@ -135,6 +135,17 @@ describe('精选场景数据', () => {
     }
   })
 
+  it('模板元数据完整：tags 非空、difficulty 合法、预计用时为正数', () => {
+    for (const scene of SHOWCASE_SCENES) {
+      expect(scene.tags.length, `${scene.name} 缺少标签`).toBeGreaterThan(0)
+      scene.tags.forEach((tag) => expect(tag.trim()).not.toBe(''))
+      expect(['入门', '进阶', '挑战']).toContain(scene.difficulty)
+      if (scene.estimatedMinutes !== undefined) {
+        expect(scene.estimatedMinutes, `${scene.name} 预计用时不合理`).toBeGreaterThan(0)
+      }
+    }
+  })
+
   it('镜头在 16:9 与 4:3 视口里都装得下全部物体，且主体不缩成一小块', () => {
     for (const scene of SHOWCASE_SCENES) {
       for (const aspect of [16 / 9, 4 / 3]) {

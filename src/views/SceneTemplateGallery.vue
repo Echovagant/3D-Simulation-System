@@ -9,17 +9,26 @@
       <li v-for="scene in showcaseScenes" :key="scene.id" class="template-card">
         <div class="template-head">
           <h2 class="template-name">{{ scene.name }}</h2>
-          <span
-            class="template-badge"
-            :class="scene.origin === 'ai' ? 'template-badge--ai' : 'template-badge--handcrafted'"
-          >
-            {{ scene.origin === 'ai' ? 'AI 生成' : '手工编排' }}
-          </span>
+          <div class="template-badges">
+            <span class="template-difficulty" :data-level="scene.difficulty">
+              {{ scene.difficulty }}
+            </span>
+            <span
+              class="template-badge"
+              :class="scene.origin === 'ai' ? 'template-badge--ai' : 'template-badge--handcrafted'"
+            >
+              {{ scene.origin === 'ai' ? 'AI 生成' : '手工编排' }}
+            </span>
+          </div>
         </div>
         <p class="template-meta">
           {{ scene.audience }} · {{ scene.document.objects.length }} 个物体 · 场地
           {{ scene.document.worldSize ?? 40 }} 米
+          <template v-if="scene.estimatedMinutes"> · 约 {{ scene.estimatedMinutes }} 分钟</template>
         </p>
+        <ul class="template-tags" aria-label="主题标签">
+          <li v-for="tag in scene.tags" :key="tag" class="template-tag">{{ tag }}</li>
+        </ul>
         <p class="template-desc">{{ scene.description }}</p>
         <RouterLink
           class="template-open"
@@ -91,6 +100,59 @@ const showcaseScenes = SHOWCASE_SCENES
   border: 1px solid var(--border-subtle);
   border-radius: 9999px;
   color: var(--text-3);
+}
+
+.template-badges {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* 难度：入门 / 进阶 / 挑战 用边框与字色区分，不用大面积色块 */
+.template-difficulty {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: nowrap;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9999px;
+  color: var(--text-2);
+}
+
+.template-difficulty[data-level='入门'] {
+  color: var(--success);
+  border-color: rgba(102, 187, 106, 0.4);
+}
+
+.template-difficulty[data-level='进阶'] {
+  color: var(--text-1);
+  border-color: var(--border-strong);
+}
+
+.template-difficulty[data-level='挑战'] {
+  color: var(--warning);
+  border-color: rgba(255, 209, 102, 0.4);
+}
+
+.template-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.template-tag {
+  padding: 1px 7px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-3);
+  background-color: var(--bg-inset);
+  border-radius: var(--radius-sm, 4px);
 }
 
 .template-badge--ai {

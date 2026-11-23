@@ -33,7 +33,7 @@
           @update-camera="handleUpdateCamera"
         />
         <p class="viewport-hint">
-          左键点选 · 按住拖动 · Shift 吸附网格 · Ctrl+Z 撤销 · Delete 删除
+          左键点选 · Ctrl/Shift 多选 · 拖动移动 · Shift 吸附网格 · Ctrl+Z 撤销 · Delete 删除
         </p>
       </div>
 
@@ -203,9 +203,10 @@ const retryInit = () => {
 }
 
 // 处理视口点击事件：把命中的对象映射到 store 管理的对象
-const handleViewportClick = (object: THREE.Object3D | null) => {
+const handleViewportClick = (object: THREE.Object3D | null, additive = false) => {
   if (!object) {
-    sceneStore.setSelectedObject(null)
+    // Ctrl/Shift 点空白不清空已有多选；普通点击空白才清空
+    if (!additive) sceneStore.setSelectedObject(null)
     return
   }
 
@@ -217,7 +218,7 @@ const handleViewportClick = (object: THREE.Object3D | null) => {
 
   // 只有 store 里真实存在的对象才能被选中（命中地面/辅助线时不产生选中）
   const matched = sceneStore.objects.find((item) => item.uuid === rootObject.uuid)
-  sceneStore.setSelectedObject(matched?.uuid ?? null)
+  sceneStore.setSelectedObject(matched?.uuid ?? null, { additive })
 }
 
 /**
@@ -225,6 +226,7 @@ const handleViewportClick = (object: THREE.Object3D | null) => {
  *
  * 视口拖拽在 pointerdown 就会改选中（不依赖浏览器补发 click），
  * 高亮必须跟着 store 的选中状态走，而不是只在点击回调里刷一次。
+ * 多选时每个成员都要亮；emissive 不进场景文档，不会污染导出。
  */
 const applySelectionHighlight = () => {
   const highlight = (object: THREE.Object3D | undefined, color: number) => {
@@ -241,11 +243,13 @@ const applySelectionHighlight = () => {
   }
 
   sceneStore.objects.forEach((item) => highlight(item.threeObject, 0x000000))
-  const selected = sceneStore.selectedObject
-  if (selected) highlight(selected.threeObject, 0xffff00)
+  const selected = new Set(sceneStore.selectedObjectUuids)
+  sceneStore.objects.forEach((item) => {
+    if (selected.has(item.uuid)) highlight(item.threeObject, 0xffff00)
+  })
 }
 
-watch(() => sceneStore.selectedObjectUuid, applySelectionHighlight)
+watch(() => sceneStore.selectedObjectUuids.slice(), applySelectionHighlight, { immediate: true })
 
 // 视口把真实的宽高比交回来
 //
@@ -363,10 +367,13 @@ const handleKeydown = (event: KeyboardEvent) => {
     void sceneStore.redo()
     return
   }
-  if ((event.key === 'Delete' || event.key === 'Backspace') && sceneStore.selectedObject) {
+  if (
+    (event.key === 'Delete' || event.key === 'Backspace') &&
+    sceneStore.selectedObjectUuids.length > 0
+  ) {
     event.preventDefault()
     sceneStore.pushHistory('删除物体')
-    sceneStore.removeSelectedObject()
+    sceneStore.removeSelectedObjects()
   }
 }
 

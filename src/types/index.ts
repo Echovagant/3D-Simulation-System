@@ -64,6 +64,13 @@ export interface SceneObject {
   material?: SceneMaterialSettings
   threeObject?: Object3D
   physics?: PhysicsData
+  /**
+   * 逻辑分组 id。
+   *
+   * 分组只影响「选择与批量变换」，不改 Three 层级，也不合并刚体：
+   * 组内成员各自保留自己的刚体，物理同步逻辑无需为分组让步。
+   */
+  groupId?: string
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -93,6 +100,8 @@ export interface SceneDocumentObject {
   color?: number
   /** 材质参数（金属度 / 粗糙度）；旧文档没有这一项时按编辑器默认材质处理 */
   material?: SceneMaterialSettings
+  /** 逻辑分组 id；旧文档没有这一项时视为未分组 */
+  groupId?: string
   /** 静态物理描述（没有刚体的物体不写这一项） */
   physics?: {
     type: 'static' | 'dynamic' | 'kinematic'

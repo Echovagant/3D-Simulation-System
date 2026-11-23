@@ -13,8 +13,45 @@
       </button>
     </div>
 
+    <!-- 多选工具条：分组、对齐、删除、退出多选 -->
+    <div v-if="isMultiSelection" class="multi-selection">
+      <div class="multi-selection-head">
+        <h3>已选 {{ selectedCount }} 个</h3>
+        <button type="button" class="multi-exit" @click="store.exitMultiSelection()">
+          退出多选
+        </button>
+      </div>
+
+      <div class="multi-actions">
+        <button type="button" @click="handleGroup">分组</button>
+        <button type="button" @click="handleUngroup">取消分组</button>
+        <button type="button" class="multi-danger" @click="handleDeleteSelected">删除</button>
+      </div>
+
+      <div class="align-group">
+        <span class="group-title">对齐（世界包围盒）</span>
+        <div v-for="axis in ALIGN_AXES" :key="axis.key" class="align-row">
+          <span class="align-axis">{{ axis.label }}</span>
+          <button
+            v-for="mode in ALIGN_MODES"
+            :key="mode.key"
+            type="button"
+            class="align-button"
+            :title="`${axis.label} 轴对齐到${mode.label}`"
+            @click="handleAlign(axis.key, mode.key)"
+          >
+            {{ mode.label }}
+          </button>
+        </div>
+      </div>
+
+      <p class="multi-hint">
+        Ctrl / Cmd 或 Shift 点击可增减选择；选中组内任一成员会自动选中整组。
+      </p>
+    </div>
+
     <!-- 选中物体时显示属性编辑表单 -->
-    <template v-if="selectedObject">
+    <template v-else-if="selectedObject">
       <h3>
         属性编辑
       </h3>
@@ -308,7 +345,7 @@
       </div>
     </template>
 
-    <!-- 未选中物体时：空场景给引导，有物体时给「对象列表」，不重复工具栏的添加功能 -->
+    <!-- 空场景给引导，不重复工具栏的添加功能 -->
     <template v-else>
       <EmptyState
         v-if="store.objects.length === 0"
@@ -316,36 +353,43 @@
         title="场景还是空的"
         description="用顶部工具栏添加立方体 / 球体 / 斜面，或到资源中心挑一个场景模板。"
       />
-
-      <div v-else class="object-browser">
-        <div class="object-browser-head">
-          <h3>对象列表</h3>
-          <span class="object-count">{{ store.objects.length }} 个</span>
-        </div>
-        <p class="object-browser-hint">
-          点击对象即可选中，属性表单会显示完整变换；也可以直接点 3D 视图里的物体。
-        </p>
-
-        <ul class="object-list">
-          <li v-for="obj in store.objects" :key="obj.uuid">
-            <button class="object-row" type="button" @click="store.setSelectedObject(obj.uuid)">
-              <i class="fas" :class="iconFor(obj.type)" aria-hidden="true"></i>
-              <span class="object-row-name">{{ obj.name }}</span>
-              <span class="object-row-type">{{ typeLabel(obj.type) }}</span>
-              <span v-if="obj.visible === false" class="object-row-hidden">已隐藏</span>
-            </button>
-          </li>
-        </ul>
-
-        <div class="scene-summary">
-          <span>场地 {{ store.worldSize }} × {{ store.worldSize }}</span>
-          <span>物理 {{ simulationLabel }}</span>
-        </div>
-        <p class="object-browser-tip">
-          拖动时按住 Shift 吸附 0.5 米网格；Ctrl+Z 撤销，Ctrl+Y 重做。
-        </p>
-      </div>
     </template>
+
+    <!-- 对象列表常驻：单选/多选时都能用 Ctrl/Cmd 或 Shift 点击继续增减选择 -->
+    <div v-if="store.objects.length > 0" class="object-browser">
+      <div class="object-browser-head">
+        <h3>对象列表</h3>
+        <span class="object-count">{{ store.objects.length }} 个</span>
+      </div>
+      <p class="object-browser-hint">
+        点击对象即可选中；Ctrl / Cmd 或 Shift 点击可多选，也可以直接点 3D 视图里的物体。
+      </p>
+
+      <ul class="object-list">
+        <li v-for="obj in store.objects" :key="obj.uuid">
+          <button
+            class="object-row"
+            :class="{ 'object-row--selected': store.selectedObjectUuids.includes(obj.uuid) }"
+            type="button"
+            @click="handleObjectRowClick(obj.uuid, $event)"
+          >
+            <i class="fas" :class="iconFor(obj.type)" aria-hidden="true"></i>
+            <span class="object-row-name">{{ obj.name }}</span>
+            <span v-if="obj.groupId" class="object-row-group">组</span>
+            <span class="object-row-type">{{ typeLabel(obj.type) }}</span>
+            <span v-if="obj.visible === false" class="object-row-hidden">已隐藏</span>
+          </button>
+        </li>
+      </ul>
+
+      <div class="scene-summary">
+        <span>场地 {{ store.worldSize }} × {{ store.worldSize }}</span>
+        <span>物理 {{ simulationLabel }}</span>
+      </div>
+      <p class="object-browser-tip">
+        拖动时按住 Shift 吸附 0.5 米网格；Ctrl+Z 撤销，Ctrl+Y 重做。
+      </p>
+    </div>
   </div>
 </template>
 
@@ -368,6 +412,48 @@ const store = useSceneEditorStore()
 
 // 从store中获取当前选中的物体
 const selectedObject = computed(() => store.selectedObject)
+
+/** 多选状态：大于 1 个对象时用工具条替代单对象表单 */
+const isMultiSelection = computed(() => store.selectedObjectUuids.length > 1)
+const selectedCount = computed(() => store.selectedObjectUuids.length)
+
+/** 对齐的轴与方式（9 个动作 = 3 轴 × 最小/居中/最大） */
+const ALIGN_AXES = [
+  { key: 'x', label: 'X' },
+  { key: 'y', label: 'Y' },
+  { key: 'z', label: 'Z' },
+]
+const ALIGN_MODES = [
+  { key: 'min', label: '最小' },
+  { key: 'center', label: '居中' },
+  { key: 'max', label: '最大' },
+]
+/** 对象列表点击：Ctrl / Cmd / Shift 为多选切换，否则单选 */
+const handleObjectRowClick = (uuid, event) => {
+  store.setSelectedObject(uuid, {
+    additive: Boolean(event?.ctrlKey || event?.metaKey || event.shiftKey),
+  })
+}
+
+/** 多选工具条：分组 / 取消分组 / 删除 */
+const handleGroup = () => {
+  store.groupSelected()
+}
+
+const handleUngroup = () => {
+  store.ungroupSelected()
+}
+
+/** 对齐：轴 × 最小/居中/最大 */
+const handleAlign = (axis, mode) => {
+  store.alignSelected(axis, mode)
+}
+
+const handleDeleteSelected = () => {
+  if (store.selectedObjectUuids.length === 0) return
+  store.pushHistory('删除物体')
+  store.removeSelectedObjects()
+}
 
 /** 对象列表的图标：与工具栏的基本体图标保持一致 */
 const iconFor = (type) => {
@@ -1052,6 +1138,107 @@ h3 {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* 多选工具条：标题 + 分组/删除 + 9 个对齐动作 */
+.multi-selection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.multi-selection-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.multi-selection-head h3 {
+  margin: 0;
+  padding: 0;
+  border-bottom: 0;
+  font-size: 15px;
+}
+
+.multi-exit,
+.multi-actions button,
+.align-button {
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text-1);
+  background-color: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+
+.multi-exit:hover,
+.multi-actions button:hover,
+.align-button:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.multi-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.multi-actions .multi-danger {
+  color: var(--danger);
+  border-color: rgba(239, 107, 107, 0.45);
+}
+
+.align-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.align-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.align-axis {
+  flex: 0 0 20px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.align-button {
+  flex: 1 1 0;
+}
+
+.multi-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+/* 对象列表：选中行高亮，分组成员带「组」标记 */
+.object-row--selected {
+  background-color: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.45);
+  color: var(--accent);
+}
+
+.object-row-group {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--text-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9999px;
 }
 
 /* 未选中时：对象列表承担「选择对象」职责，而不是重复工具栏的添加按钮 */

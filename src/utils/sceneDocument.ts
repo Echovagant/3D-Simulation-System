@@ -102,6 +102,12 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
     }
   }
 
+  // 分组 id：只接受非空字符串，长度收敛到 80 字，避免把坏字段带进场景
+  let groupId: string | undefined
+  if (typeof raw.groupId === 'string' && raw.groupId.trim()) {
+    groupId = raw.groupId.trim().slice(0, 80)
+  }
+
   let physics: SceneDocumentObject['physics']
   if (isRecord(raw.physics)) {
     const physicsType = raw.physics.type
@@ -130,6 +136,7 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
     visible: raw.visible !== false,
     ...(color !== undefined ? { color } : {}),
     ...(material ? { material } : {}),
+    ...(groupId ? { groupId } : {}),
     ...(physics ? { physics } : {}),
   }
 }

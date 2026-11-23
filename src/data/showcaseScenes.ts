@@ -17,6 +17,9 @@ import type { SceneCamera, SceneDocument, SceneDocumentObject } from '@/types'
 
 export type ShowcaseAudience = '教学' | '具身智能' | '企业办公' | '创意可视化'
 
+/** 上手难度：只描述「打开后要不要调」，不描述场景本身的复杂程度 */
+export type ShowcaseDifficulty = '入门' | '进阶' | '挑战'
+
 export interface ShowcaseScene {
   id: string
   /** 场景文档里的名字（带「精选 · 」前缀，服务器列表据此打标） */
@@ -25,6 +28,12 @@ export interface ShowcaseScene {
   description: string
   /** 作品来源：手工编排 / AI 生成后人工筛选。AI 作品在列表里带独立徽标 */
   origin?: 'handcrafted' | 'ai'
+  /** 主题标签：模板卡片上的筛选/检索线索 */
+  tags: string[]
+  /** 上手难度 */
+  difficulty: ShowcaseDifficulty
+  /** 打开后大致需要多少分钟改到可用（可选） */
+  estimatedMinutes?: number
   document: SceneDocument
 }
 
@@ -65,6 +74,9 @@ const makeScene = (options: {
   name: string
   audience: ShowcaseAudience
   description: string
+  tags: string[]
+  difficulty: ShowcaseDifficulty
+  estimatedMinutes?: number
   primitives: PrimitiveSpec[]
   worldSize?: number
   camera?: SceneCamera
@@ -77,6 +89,11 @@ const makeScene = (options: {
     name: `精选 · ${options.name}`,
     audience: options.audience,
     description: options.description,
+    tags: options.tags,
+    difficulty: options.difficulty,
+    ...(options.estimatedMinutes !== undefined
+      ? { estimatedMinutes: options.estimatedMinutes }
+      : {}),
     origin: options.origin ?? 'handcrafted',
     document: {
       id: sceneId,
@@ -109,6 +126,9 @@ const galileo = makeScene({
   name: '伽利略斜面实验室',
   audience: '教学',
   description: '实验台、主斜面与三档测量柱，小球从不同高度释放，配合暂停/播放讲重力与加速度。',
+  tags: ['物理实验', '重力', '斜面', '测量'],
+  difficulty: '入门',
+  estimatedMinutes: 10,
   camera: {
     position: { x: -18.7, y: 14.2, z: 22.4 },
     target: { x: -0.6, y: 3.2, z: -1.3 },
@@ -154,6 +174,9 @@ const arena = makeScene({
   name: '具身智能障碍训练场',
   audience: '具身智能',
   description: '起点闸门、错位墙体、缓坡与独木桥组成的通行训练场，适合路径规划与避障演示。',
+  tags: ['路径规划', '避障', '具身智能', '训练场'],
+  difficulty: '挑战',
+  estimatedMinutes: 25,
   camera: {
     position: { x: 25.3, y: 20.1, z: 29.5 },
     target: { x: 0, y: 1.6, z: 0 },
@@ -206,6 +229,9 @@ const showroom = makeScene({
   name: '企业产品陈列厅',
   audience: '企业办公',
   description: '对称式陈列空间：中央主展品、四座分展台与灯带背景墙，适合评审汇报或展厅大屏。',
+  tags: ['展厅', '陈列', '对称构图', '汇报'],
+  difficulty: '入门',
+  estimatedMinutes: 12,
   camera: {
     position: { x: 0, y: 9.4, z: 24.3 },
     target: { x: 0, y: 3.4, z: -0.4 },
@@ -260,6 +286,9 @@ const skyline = makeScene({
   name: '城市天际线',
   audience: '创意可视化',
   description: '河道两岸的楼群、亮灯窗带、公园与桥，一枚悬浮天体压住画面右上角。',
+  tags: ['城市', '天际线', '夜景', '构图'],
+  difficulty: '进阶',
+  estimatedMinutes: 20,
   camera: {
     position: { x: 28.3, y: 23.8, z: 29.6 },
     target: { x: 0.6, y: 7.3, z: -2.1 },
@@ -327,6 +356,9 @@ const zenGarden = makeScene({
   name: '禅意庭院',
   audience: '创意可视化',
   description: 'AI 生成的禅意庭院：低石台、枯山水沙纹、木色拱门与石灯，暖木色点亮冷灰基调。',
+  tags: ['庭院', '枯山水', 'AI 生成', '暖木色'],
+  difficulty: '入门',
+  estimatedMinutes: 8,
   origin: 'ai',
   camera: {
     position: { x: 8.5, y: 8, z: 10.1 },
@@ -364,6 +396,9 @@ const launchPad = makeScene({
   name: '未来发射场',
   audience: '创意可视化',
   description: 'AI 生成的发射场：中央塔架、环形平台、对称推进器与导流槽，橙色喷口是唯一强调色。',
+  tags: ['航天', '发射场', 'AI 生成', '对称结构'],
+  difficulty: '进阶',
+  estimatedMinutes: 15,
   origin: 'ai',
   camera: {
     position: { x: 12.9, y: 11.6, z: 16.7 },
@@ -404,6 +439,9 @@ const campusPlaza = makeScene({
   name: '校园广场',
   audience: '教学',
   description: 'AI 生成的校园广场：教学楼、旗杆、喷泉、长椅与路灯，傍晚暖色灯头做强调。',
+  tags: ['校园', '建筑', 'AI 生成', '公共空间'],
+  difficulty: '入门',
+  estimatedMinutes: 10,
   origin: 'ai',
   camera: {
     position: { x: 12.6, y: 13.1, z: 14.6 },

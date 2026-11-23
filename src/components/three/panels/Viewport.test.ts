@@ -46,7 +46,7 @@ const mountViewport = async (
     onWarning?: (warning: PerfWarning) => void
     scene?: THREE.Scene
     camera?: THREE.Camera
-    onViewportClick?: (object: THREE.Object3D | null) => void
+    onViewportClick?: (object: THREE.Object3D | null, additive: boolean) => void
   } = {},
 ) => {
   const host = document.createElement('div')
@@ -393,5 +393,99 @@ describe('Viewport 拾取', () => {
 
     expect(emitted).toHaveLength(1)
     expect(emitted[0]?.uuid).toBe(cube.uuid)
+  })
+
+  it('Ctrl 点击第二个物体时保留第一个（多选）', async () => {
+    const scene = new THREE.Scene()
+    const camera = new THREE.PerspectiveCamera(75, VIEWPORT_WIDTH / VIEWPORT_HEIGHT, 0.1, 1000)
+    camera.position.set(0, 2, 8)
+    camera.lookAt(0, 1, 0)
+    camera.updateMatrixWorld(true)
+
+    const cubeA = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial(),
+    )
+    cubeA.position.set(-1.5, 1, 0)
+    scene.add(cubeA)
+    const cubeB = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial(),
+    )
+    cubeB.position.set(1.5, 1, 0)
+    scene.add(cubeB)
+    scene.updateMatrixWorld(true)
+
+    const { container } = await mountViewport({ scene, camera })
+    const store = useSceneEditorStore()
+    for (const cube of [cubeA, cubeB]) {
+      store.addObject({
+        uuid: cube.uuid,
+        name: 'Cube',
+        type: 'cube',
+        position: { x: cube.position.x, y: 1, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        threeObject: cube,
+      })
+    }
+
+    const pointA = toClientCoords(new THREE.Vector3(-1.5, 1, 0), camera)
+    container?.dispatchEvent(
+      new MouseEvent('pointerdown', {
+        clientX: pointA.clientX,
+        clientY: pointA.clientY,
+        button: 0,
+        bubbles: true,
+      }),
+    )
+    window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
+    expect(store.selectedObjectUuids).toEqual([cubeA.uuid])
+
+    const pointB = toClientCoords(new THREE.Vector3(1.5, 1, 0), camera)
+    container?.dispatchEvent(
+      new MouseEvent('pointerdown', {
+        clientX: pointB.clientX,
+        clientY: pointB.clientY,
+        button: 0,
+        ctrlKey: true,
+        bubbles: true,
+      }),
+    )
+    window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
+
+    expect(store.selectedObjectUuids).toEqual([cubeA.uuid, cubeB.uuid])
+    expect(store.selectedObjectUuid).toBe(cubeB.uuid)
+  })
+
+  it('点击时把 Ctrl / Shift 的多选意图一并发出', async () => {
+    const { scene, camera, cube } = buildPickScene()
+    const emitted: Array<{ object: THREE.Object3D | null; additive: boolean }> = []
+
+    const { container } = await mountViewport({
+      scene,
+      camera,
+      onViewportClick: (object, additive) => emitted.push({ object, additive }),
+    })
+
+    const store = useSceneEditorStore()
+    store.addObject({
+      uuid: cube.uuid,
+      name: 'Cube',
+      type: 'cube',
+      position: { x: 0, y: 1, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      threeObject: cube,
+    })
+
+    const { clientX, clientY } = toClientCoords(new THREE.Vector3(0, 1, 0), camera)
+    container?.dispatchEvent(
+      new MouseEvent('click', { clientX, clientY, ctrlKey: true, bubbles: true }),
+    )
+
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0].object?.uuid).toBe(cube.uuid)
+    expect(emitted[0].additive).toBe(true)
   })
 })
