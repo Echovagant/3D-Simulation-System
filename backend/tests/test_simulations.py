@@ -393,11 +393,7 @@ def test_multi_dimension_sweep_with_seeds_runs_cartesian_product(
         (run["params"]["gravityY"], run["params"]["friction"], run["params"]["seed"])
         for run in body["runs"]
     }
-    assert combos == {
-        (gravity, 0.5, seed)
-        for gravity in (-9.81, -3.0)
-        for seed in (0, 5)
-    }
+    assert combos == {(gravity, 0.5, seed) for gravity in (-9.81, -3.0) for seed in (0, 5)}
     # 不出现重复键：params 只有被扫参数 + seed
     assert all(set(run["params"]) == {"gravityY", "friction", "seed"} for run in body["runs"])
 
@@ -442,9 +438,7 @@ def test_negative_seed_is_rejected(client: TestClient, fake_queue: FakePool):
 
 
 def test_negative_randomization_is_rejected(client: TestClient, fake_queue: FakePool):
-    response = client.post(
-        "/api/simulations", json={"scene": SCENE, "randomization": -0.5}
-    )
+    response = client.post("/api/simulations", json={"scene": SCENE, "randomization": -0.5})
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
@@ -473,9 +467,7 @@ def test_different_seeds_differ_with_randomization(client: TestClient, fake_queu
     assert (first["x"], first["z"]) != (second["x"], second["z"])
 
 
-def test_zero_randomization_is_identical_across_seeds(
-    client: TestClient, fake_queue: FakePool
-):
+def test_zero_randomization_is_identical_across_seeds(client: TestClient, fake_queue: FakePool):
     """amp = 0：不同 seed 也完全一致（不扰动任何速度）。"""
     job_id = _submit(client, params={"steps": 60}, seeds=[0, 9])["jobId"]
 

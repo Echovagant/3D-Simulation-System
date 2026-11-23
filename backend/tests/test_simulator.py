@@ -440,9 +440,7 @@ def test_sweep_values_expands_cartesian_product_with_seeds():
     )
 
     assert len(overrides) == 8
-    assert {
-        (item["gravityY"], item["friction"], item["seed"]) for item in overrides
-    } == {
+    assert {(item["gravityY"], item["friction"], item["seed"]) for item in overrides} == {
         (gravity, friction, seed)
         for gravity in (-9.81, -3.0)
         for friction in (0.1, 0.9)
@@ -542,9 +540,7 @@ def test_zero_randomization_ignores_seed():
 
 def test_static_objects_are_not_jittered():
     """static 物体是用户摆的地面/墙，不能被随机扰动撞飞。"""
-    scene = _scene(
-        _obj(uuid="wall", y=0.0, physics={"type": "static", "shape": "box", "mass": 0})
-    )
+    scene = _scene(_obj(uuid="wall", y=0.0, physics={"type": "static", "shape": "box", "mass": 0}))
     sim = simulator.build_world(scene, simulator.SimulationParams(), seed=5, randomization=4.0)
 
     velocity = sim.simulated[0].body.linvel

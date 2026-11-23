@@ -614,9 +614,7 @@ def normalize_sweeps(sweeps: Any) -> list[dict[str, Any]]:
         if not isinstance(values, list) or not values:
             raise SimulationError(f"扫描维度 {param or '?'} 的 values 不能为空")
         if param not in SWEEP_PARAMS:
-            raise SimulationError(
-                f"未知的扫描维度：{param}；只支持 {'/'.join(SWEEP_PARAMS)}"
-            )
+            raise SimulationError(f"未知的扫描维度：{param}；只支持 {'/'.join(SWEEP_PARAMS)}")
         if param in seen:
             raise SimulationError(f"同一个参数不能重复扫描：{param}")
         seen.add(param)
