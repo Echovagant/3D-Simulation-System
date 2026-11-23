@@ -7,7 +7,7 @@
 
 | 模式 | 何时用 | KEK 怎么来 |
 | --- | --- | --- |
-| `host` | 服务端配了 `BACKEND_KEY_MASTER_KEY` | `HKDF-SHA256(master_key, salt=行内随机盐)` |
+| `host` | 服务端配了 `BACKEND_LLM_KEY_MASTER_KEY` | `HKDF-SHA256(master_key, salt=行内随机盐)` |
 | `argon2id` | 服务端没配 master key | `Argon2id(passphrase, 行内随机盐)` |
 
 口令与 master key 都不落盘。argon2id 模式下，派生出来的 KEK 只留在

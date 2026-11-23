@@ -45,7 +45,9 @@ class Settings(BaseSettings):
     llm_key_master_key: str = ""
 
     # 每个 owner 每天的托管调用上限。
-    llm_quota_per_day: int = 100
+    # 评测台的 LLM 策略每 run 约几十次调用，默认给足；可用
+    # BACKEND_LLM_QUOTA_PER_DAY 覆盖。
+    llm_quota_per_day: int = 5000
 
     # 故障转移顺序（厂商 id 列表）。
     # ⚠️ 同一个 id 对应**一条接入线**，不是一家厂商：端点不同、凭证类型不同的
