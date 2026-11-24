@@ -151,12 +151,25 @@
     </EmptyState>
 
     <!-- 上传模型模态框 -->
-    <div class="modal-backdrop" v-if="showUploadModal" @click="showUploadModal = false">
-      <div class="modal-content" @click.stop>
+    <div class="modal-backdrop" v-if="showUploadModal" @click.self="showUploadModal = false">
+      <div
+        ref="uploadDialogRef"
+        class="modal-content"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="upload-modal-title"
+        tabindex="-1"
+        @click.stop
+      >
         <div class="modal-header">
-          <h2>上传新模型</h2>
-          <button class="close-btn" @click="showUploadModal = false">
-            <i class="fas fa-times"></i>
+          <h2 id="upload-modal-title">上传新模型</h2>
+          <button
+            type="button"
+            class="close-btn"
+            aria-label="关闭上传弹窗"
+            @click="showUploadModal = false"
+          >
+            <i class="fas fa-times" aria-hidden="true"></i>
           </button>
         </div>
         <div class="modal-body">
@@ -210,8 +223,13 @@
                 <div class="file-selected" v-if="selectedFileName">
                   <i class="fas fa-file"></i>
                   <span>{{ selectedFileName }}</span>
-                  <button type="button" class="remove-file" @click="clearFileSelection">
-                    <i class="fas fa-times"></i>
+                  <button
+                    type="button"
+                    class="remove-file"
+                    aria-label="移除已选模型文件"
+                    @click="clearFileSelection"
+                  >
+                    <i class="fas fa-times" aria-hidden="true"></i>
                   </button>
                 </div>
               </div>
@@ -229,12 +247,25 @@
     </div>
 
     <!-- AI 生成模型模态框（TripoSR 本地推理） -->
-    <div class="modal-backdrop" v-if="showGenerateModal" @click="closeGenerateModal">
-      <div class="modal-content" @click.stop>
+    <div class="modal-backdrop" v-if="showGenerateModal" @click.self="closeGenerateModal">
+      <div
+        ref="generateDialogRef"
+        class="modal-content"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="generate-modal-title"
+        tabindex="-1"
+        @click.stop
+      >
         <div class="modal-header">
-          <h2>AI 生成模型（单图 → 3D）</h2>
-          <button class="close-btn" @click="closeGenerateModal">
-            <i class="fas fa-times"></i>
+          <h2 id="generate-modal-title">AI 生成模型（单图 → 3D）</h2>
+          <button
+            type="button"
+            class="close-btn"
+            aria-label="关闭 AI 生成弹窗"
+            @click="closeGenerateModal"
+          >
+            <i class="fas fa-times" aria-hidden="true"></i>
           </button>
         </div>
         <div class="modal-body">
@@ -393,8 +424,13 @@
                 <div class="file-selected" v-if="tripoFileName">
                   <i class="fas fa-file-image"></i>
                   <span>{{ tripoFileName }}</span>
-                  <button type="button" class="remove-file" @click="clearGenerateFileSelection">
-                    <i class="fas fa-times"></i>
+                  <button
+                    type="button"
+                    class="remove-file"
+                    aria-label="移除已选图片"
+                    @click="clearGenerateFileSelection"
+                  >
+                    <i class="fas fa-times" aria-hidden="true"></i>
                   </button>
                 </div>
               </div>
@@ -435,12 +471,25 @@
     </div>
 
     <!-- 模型详情模态框 -->
-    <div class="modal-backdrop" v-if="selectedModel" @click="selectedModel = null">
-      <div class="modal-content model-detail-modal" @click.stop>
+    <div class="modal-backdrop" v-if="selectedModel" @click.self="selectedModel = null">
+      <div
+        ref="detailDialogRef"
+        class="modal-content model-detail-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="model-detail-title"
+        tabindex="-1"
+        @click.stop
+      >
         <div class="modal-header">
-          <h2>{{ selectedModel.name }}</h2>
-          <button class="close-btn" @click="selectedModel = null">
-            <i class="fas fa-times"></i>
+          <h2 id="model-detail-title">{{ selectedModel.name }}</h2>
+          <button
+            type="button"
+            class="close-btn"
+            aria-label="关闭模型详情"
+            @click="selectedModel = null"
+          >
+            <i class="fas fa-times" aria-hidden="true"></i>
           </button>
         </div>
         <div class="modal-body">
@@ -578,6 +627,7 @@ import EmptyState from '@/components/common/EmptyState.vue';
 import AppNotice from '@/components/common/AppNotice.vue';
 import InfoTip from '@/components/common/InfoTip.vue';
 import ModelPreviewModal from '@/components/models/ModelPreviewModal.vue';
+import { useDialogA11y } from '@/composables/useDialogA11y';
 
 // ===================== 类型定义 =====================
 interface Model {
@@ -645,6 +695,11 @@ const selectedModel = ref<Model | null>(null);
 const previewModel = ref<Model | null>(null);
 const isUploading = ref<boolean>(false);
 const selectedFileName = ref<string>('');
+
+// 三个弹窗的面板引用：供 useDialogA11y 做焦点移入/归还与 Tab 环
+const uploadDialogRef = ref<HTMLElement | null>(null);
+const generateDialogRef = ref<HTMLElement | null>(null);
+const detailDialogRef = ref<HTMLElement | null>(null);
 
 /** 下载反馈：成功与失败都写在这里，不用 alert 弹窗打断操作 */
 const downloadNotice = ref<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -812,6 +867,27 @@ const closeGenerateModal = (): void => {
   showGenerateModal.value = false;
   if (!isGenerating.value) resetTripoForm();
 };
+
+// 三个弹窗共用同一套可访问性行为：焦点移入/归还、Tab 环、Esc、背景滚动锁
+useDialogA11y({
+  isOpen: () => showUploadModal.value,
+  dialogRef: uploadDialogRef,
+  onClose: () => {
+    showUploadModal.value = false;
+  },
+});
+useDialogA11y({
+  isOpen: () => showGenerateModal.value,
+  dialogRef: generateDialogRef,
+  onClose: closeGenerateModal,
+});
+useDialogA11y({
+  isOpen: () => selectedModel.value !== null,
+  dialogRef: detailDialogRef,
+  onClose: () => {
+    selectedModel.value = null;
+  },
+});
 
 const loadCloudCatalog = async (): Promise<void> => {
   if (cloudReady.value === true) return;

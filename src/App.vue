@@ -6,7 +6,7 @@
     </div>
     <div class="app-container">
       <!-- 侧边导航 -->
-      <aside class="shell" v-show="showNavigate()" :class="{ show: sidebarShow }">
+      <aside id="app-sidebar" class="shell" v-show="showNavigate()" :class="{ show: sidebarShow }">
         <div class="sidebar-content">
           <!-- 导航Logo区域 -->
           <ul class="nav-list">
@@ -80,6 +80,14 @@
         </div>
       </aside>
 
+      <!-- 移动端抽屉遮罩：点击关闭；纯装饰，不参与读屏 -->
+      <div
+        v-if="isMobile && sidebarShow"
+        class="sidebar-scrim"
+        aria-hidden="true"
+        @click="sidebarShow = false"
+      ></div>
+
       <main class="main-container">
         <div class="page-content" :class="{ 'page-content--full': isFullBleed }">
           <RouterView />
@@ -87,10 +95,18 @@
       </main>
     </div>
 
-    <!-- 移动端菜单按钮 -->
-    <div class="mobile-menu-btn" @click="toggleSidebar" v-show="showNavigate()">
-      <i class="fa-solid fa-bars"></i>
-    </div>
+    <!-- 移动端菜单按钮：语义化 button，读屏能读展开状态 -->
+    <button
+      type="button"
+      class="mobile-menu-btn"
+      v-show="showNavigate()"
+      :aria-label="sidebarShow ? '关闭导航' : '打开导航'"
+      :aria-expanded="sidebarShow"
+      aria-controls="app-sidebar"
+      @click="toggleSidebar"
+    >
+      <i class="fa-solid fa-bars" aria-hidden="true"></i>
+    </button>
   </div>
 </template>
 
@@ -233,6 +249,11 @@ const toggleSidebar = () => {
   sidebarShow.value = !sidebarShow.value
 }
 
+// 移动端抽屉打开时，Esc 关闭（与点击遮罩同一条出口）
+const handleEscape = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && sidebarShow.value) sidebarShow.value = false
+}
+
 // 点击侧边栏外部区域关闭侧边栏
 const handleOutsideClick = (event: MouseEvent) => {
   // 确保在移动端且侧边栏可见
@@ -278,6 +299,7 @@ onMounted(() => {
   window.addEventListener('resize', checkIsMobile)
   // 添加点击事件监听，用于关闭侧边栏
   document.addEventListener('click', handleOutsideClick)
+  document.addEventListener('keydown', handleEscape)
   // 「几何空间」背景：函数曲面线框 + 立方体阵列（30fps 节流、隐藏暂停、reduced-motion 静帧）
   //
   // 背景是纯装饰：WebGL 不可用（硬件加速关闭、驱动异常）时它不能把整个应用
@@ -302,6 +324,7 @@ onUnmounted(() => {
   disposeBackground()
   // 移除点击事件监听
   document.removeEventListener('click', handleOutsideClick)
+  document.removeEventListener('keydown', handleEscape)
 })
 </script>
 
