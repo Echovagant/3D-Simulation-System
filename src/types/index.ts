@@ -131,6 +131,38 @@ export interface SceneCamera {
   fov?: number
 }
 
+/** 环境预设：中性 / 工作室 / 夜景 */
+export type SceneEnvironmentPreset = 'neutral' | 'studio' | 'night'
+
+/**
+ * 场景的环境与灯光。
+ *
+ * 全部字段可选：旧文档没有这一项时用编辑器默认观感（见 utils/sceneEnvironment.ts）。
+ * 只有用户真正调过的字段才需要写进文档，缺省不写。
+ * 颜色一律是 `#rrggbb` 字符串，强度是无单位倍数。
+ */
+export interface SceneEnvironment {
+  preset?: SceneEnvironmentPreset
+  /** 背景色（`#rrggbb`） */
+  background?: string
+  fogEnabled?: boolean
+  /** 雾色（`#rrggbb`） */
+  fogColor?: string
+  /** 雾起点（世界单位，米） */
+  fogNear?: number
+  /** 雾终点（世界单位，米） */
+  fogFar?: number
+  ambientIntensity?: number
+  /** 主光（平行光）强度 */
+  sunIntensity?: number
+  /** 主光颜色（`#rrggbb`） */
+  sunColor?: string
+  /** 补光强度 */
+  fillIntensity?: number
+  /** 轮廓光强度 */
+  rimIntensity?: number
+}
+
 /** 场景文档：可持久化、可分享的场景表示 */
 export interface SceneDocument {
   id: string
@@ -143,6 +175,8 @@ export interface SceneDocument {
   worldSize?: number
   /** 初始镜头；旧文档没有这一项时保持编辑器当前机位 */
   camera?: SceneCamera
+  /** 环境与灯光；旧文档没有这一项时用编辑器默认观感 */
+  environment?: SceneEnvironment
   objects: SceneDocumentObject[]
 }
 

@@ -12,7 +12,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+import * as THREE from 'three'
 import { useModelStore } from '@/stores/modelStore'
+import { labFraming } from '@/config/sceneFraming'
 import SimulationLab from './SimulationLab.vue'
 
 const telemetryMock = vi.hoisted(() => ({ reportError: vi.fn() }))
@@ -128,9 +130,9 @@ const setNumberInput = async (wrapper: VueWrapper, index: number, value: string)
   await nextTick()
 }
 
-/** 勾选/取消「记录仿真数据」 */
+/** 勾选/取消「记录仿真数据」（工具栏里的「点击施力」也是 checkbox，必须限定在参数面板内） */
 const setRecordData = async (wrapper: VueWrapper, checked: boolean) => {
-  const checkbox = wrapper.find('input[type="checkbox"]')
+  const checkbox = wrapper.find('.parameter-item input[type="checkbox"]')
   ;(checkbox.element as HTMLInputElement).checked = checked
   await checkbox.trigger('change')
   await nextTick()
@@ -257,8 +259,59 @@ afterEach(() => {
   }
   delete (URL as unknown as Record<string, unknown>).createObjectURL
   delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+  // 视口尺寸桩：只给「点击施力」用例用，跑完必须摘掉
+  delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
+  delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
   vi.restoreAllMocks()
 })
+
+/**
+ * jsdom 里元素尺寸恒为 0：相机 aspect 会算成 NaN，射线投射也就没法用。
+ * 给视口一个逻辑尺寸（800×600），屏幕坐标才可复算。
+ */
+const stubViewportSize = () => {
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get: () => 800,
+  })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get: () => 600,
+  })
+}
+
+/** 用与组件相同的取景参数复算世界坐标对应的 NDC 坐标 */
+const projectToNdc = (point: { x: number; y: number; z: number }): THREE.Vector3 => {
+  const camera = new THREE.PerspectiveCamera(labFraming.fov, 800 / 600, 0.1, 1000)
+  camera.position.set(labFraming.position.x, labFraming.position.y, labFraming.position.z)
+  camera.lookAt(labFraming.target.x, labFraming.target.y, labFraming.target.z)
+  camera.updateMatrixWorld(true)
+  return new THREE.Vector3(point.x, point.y, point.z).project(camera)
+}
+
+/** 在视口的指定 NDC 位置点一下（组件用同样的 rect 反算回鼠标坐标） */
+const clickViewportAtNdc = async (wrapper: VueWrapper, ndc: THREE.Vector3) => {
+  const canvas = wrapper.find('canvas')
+  expect(canvas.exists()).toBe(true)
+  const rect = {
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 800,
+    bottom: 600,
+    width: 800,
+    height: 600,
+    toJSON: () => ({}),
+  }
+  vi.spyOn(canvas.element, 'getBoundingClientRect').mockReturnValue(rect as DOMRect)
+
+  await canvas.trigger('click', {
+    clientX: ((ndc.x + 1) / 2) * 800,
+    clientY: ((1 - ndc.y) / 2) * 600,
+  })
+  await nextTick()
+}
 
 describe('仿真实验室 —— 实验配置的存取', () => {
   it('保存实验配置会把当前参数完整写进 localStorage', async () => {
@@ -300,7 +353,9 @@ describe('仿真实验室 —— 实验配置的存取', () => {
 
     expect((numberInputs(second)[0].element as HTMLInputElement).value).toBe('-3.5')
     expect((second.find('.speed-control input').element as HTMLInputElement).value).toBe('2.5')
-    expect((second.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
+    expect(
+      (second.find('.parameter-item input[type="checkbox"]').element as HTMLInputElement).checked,
+    ).toBe(true)
   })
 
   it('实验配置是坏 JSON 时保持默认值，不让页面崩', async () => {
@@ -336,7 +391,9 @@ describe('仿真实验室 —— 实验配置的存取', () => {
     expect((numberInputs(wrapper)[1].element as HTMLInputElement).value).toBe('0.1')
     expect((numberInputs(wrapper)[2].element as HTMLInputElement).value).toBe('0.5')
     expect((wrapper.find('.speed-control input').element as HTMLInputElement).value).toBe('1')
-    expect((wrapper.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    expect(
+      (wrapper.find('.parameter-item input[type="checkbox"]').element as HTMLInputElement).checked,
+    ).toBe(false)
   })
 })
 
@@ -693,5 +750,71 @@ describe('仿真实验室 —— 运行记录', () => {
 
     expect(wrapper.find('.experiment-history .run-item').exists()).toBe(false)
     expect(JSON.parse(localStorage.getItem('experiment-runs') as string)).toEqual([])
+  })
+})
+
+describe('仿真实验室 —— 点击施力', () => {
+  /** 演示立方体在视口中的 NDC 坐标（相机取景参数与组件一致） */
+  const demoCubeNdc = () => projectToNdc({ x: 0, y: 3, z: 0 })
+
+  const toggleImpulse = async (wrapper: VueWrapper, enabled: boolean) => {
+    const checkbox = wrapper.find('.impulse-toggle input[type="checkbox"]')
+    ;(checkbox.element as HTMLInputElement).checked = enabled
+    await checkbox.trigger('change')
+    await nextTick()
+  }
+
+  it('开关默认关闭，关闭时点击动态刚体只选中、不施加冲量', async () => {
+    stubViewportSize()
+    const wrapper = await mountLab()
+
+    await clickViewportAtNdc(wrapper, demoCubeNdc())
+
+    expect(wrapper.find('.selected-object-info').text()).toContain('演示立方体')
+    expect(wrapper.find('.message-toast').exists()).toBe(false)
+    expect(wrapper.find('.impulse-count').text()).toContain('已施加 0 次')
+  })
+
+  it('开启后点击动态刚体施加冲量：提示力度与次数，选中行为不受影响', async () => {
+    stubViewportSize()
+    const wrapper = await mountLab()
+
+    await toggleImpulse(wrapper, true)
+    await clickViewportAtNdc(wrapper, demoCubeNdc())
+
+    expect(wrapper.find('.message-toast').text()).toBe('已施加 3 N·s（第 1 次）')
+    expect(wrapper.find('.impulse-count').text()).toContain('已施加 1 次')
+    expect(wrapper.find('.selected-object-info').text()).toContain('演示立方体')
+    expect(readObjectCount(wrapper)).toBe(2)
+  })
+
+  it('力度切到「重」时冲量为 6 N·s；关闭开关后点击不再累加', async () => {
+    stubViewportSize()
+    const wrapper = await mountLab()
+
+    await toggleImpulse(wrapper, true)
+    const select = wrapper.find('#lab-impulse-strength')
+    ;(select.element as HTMLSelectElement).value = 'heavy'
+    await select.trigger('change')
+
+    await clickViewportAtNdc(wrapper, demoCubeNdc())
+    expect(wrapper.find('.message-toast').text()).toBe('已施加 6 N·s（第 1 次）')
+
+    await toggleImpulse(wrapper, false)
+    await clickViewportAtNdc(wrapper, demoCubeNdc())
+
+    // 关闭后点击只做选中：计数不再增长
+    expect(wrapper.find('.impulse-count').text()).toContain('已施加 1 次')
+  })
+
+  it('点击空白不报错、不产生冲量', async () => {
+    stubViewportSize()
+    const wrapper = await mountLab()
+
+    await toggleImpulse(wrapper, true)
+    await clickViewportAtNdc(wrapper, new THREE.Vector3(0.98, 0.98, 0))
+
+    expect(wrapper.find('.message-toast').exists()).toBe(false)
+    expect(wrapper.find('.impulse-count').text()).toContain('已施加 0 次')
   })
 })

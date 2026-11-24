@@ -82,6 +82,42 @@
 - `POST /api/simulations`：label、scene*、params、sweep、sweeps、seeds、randomization
 - `POST /api/telemetry`：events*
 
+## 响应字段（顶层对象）
+
+`*` 表示必填字段；只列顶层字段，数组响应与无 body 的端点不列。
+
+- `POST /api/gym/evaluations`：jobId*
+- `GET /api/gym/evaluations/{jobId}`：jobId*、status*、total*、done*、error、label、createdAt*
+- `POST /api/gym/evaluations/{jobId}/cancel`：jobId*、status*
+- `GET /api/gym/evaluations/{jobId}/results`：runs、summary*
+- `POST /api/gym/sessions`：sessionId*、observation*、reward*、terminated*、truncated*、effectiveParams*、droppedParamKeys*、defaultedParamKeys*、forceLimit*、forceLimits
+- `POST /api/gym/sessions/{sessionId}/reset`：observation*、reward*、terminated*、truncated*、effectiveParams*、droppedParamKeys*、defaultedParamKeys*、forceLimit*、forceLimits
+- `POST /api/gym/sessions/{sessionId}/step`：observation*、reward*、terminated*、truncated*、info*
+- `GET /api/knowledge/entries`：items*
+- `POST /api/knowledge/entries`：id*、title*、content*、tags*、importance*、createdAt*、updatedAt*、lastAccessedAt*
+- `POST /api/llm/complete`：content*、usage、providerId*、model*、finishReason
+- `POST /api/llm/keys`：providerId*、configured*
+- `GET /api/llm/quota`：limit*、used*、remaining*、unlimited、resetAt*
+- `GET /api/memory`：items*
+- `POST /api/memory`：id*、kind*、content*、source*、importance*、dedupeKey、createdAt*、lastAccessedAt*
+- `POST /api/memory/consolidate`：scannedLogs*、created*、updated*、patterns
+- `POST /api/model3d/cloud/jobs`：jobId*
+- `GET /api/model3d/cloud/jobs/{jobId}`：jobId*、providerId*、status*、label、prompt、imageName*、remoteTaskId、error、errorCode、artifactUrl、durationMs、createdAt*
+- `POST /api/model3d/keys`：providerId*、configured*
+- `GET /api/models`：items*
+- `POST /api/models/upload`：id*、name*、category*、format*、size*、modelUrl*、createdAt*、polyCount、materialCount、hasAnimation、persisted
+- `POST /api/render`：jobId*
+- `GET /api/render/{jobId}`：jobId*、status*、progress*、error、artifactUrl、durationMs、createdAt*
+- `POST /api/scenes`：id*、name*、objectCount*、createdAt*、updatedAt*
+- `GET /api/scenes/{scene_id}`：id*、name*、objectCount*、createdAt*、updatedAt*、document*
+- `PUT /api/scenes/{scene_id}`：id*、name*、objectCount*、createdAt*、updatedAt*
+- `POST /api/simulations`：jobId*、ignoredKeys
+- `GET /api/simulations/{jobId}`：jobId*、status*、total*、done*、error、createdAt*、label
+- `GET /api/simulations/{jobId}/results`：runs、summary
+- `POST /api/telemetry`：accepted*
+- `POST /api/triposr`：jobId*
+- `GET /api/triposr/{jobId}`：jobId*、status*、label、imageName*、error、artifactUrl、durationMs、createdAt*
+
 ## 统一错误形状
 
 所有非 2xx 响应的 body 都是这个形状：

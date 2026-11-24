@@ -8,6 +8,7 @@
 import type { SceneDocument, SceneDocumentObject } from '@/types'
 import { DEFAULT_SCENE_WORLD_SIZE, normalizeWorldSize } from '@/config/sceneEditor'
 import { normalizeSceneCamera } from '@/utils/sceneCamera'
+import { normalizeSceneEnvironment } from '@/utils/sceneEnvironment'
 import {
   DEFAULT_MATERIAL_METALNESS,
   DEFAULT_MATERIAL_ROUGHNESS,
@@ -171,6 +172,8 @@ export const normalizeSceneDocument = (raw: unknown): SceneDocumentParseResult =
       typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt : createdAt
 
     const camera = normalizeSceneCamera(raw.camera)
+    // 环境是可选增强：坏字段逐项丢弃，一个都没有时整项不写（缺省不写）
+    const environment = normalizeSceneEnvironment(raw.environment)
 
     return {
       ok: true,
@@ -182,6 +185,7 @@ export const normalizeSceneDocument = (raw: unknown): SceneDocumentParseResult =
         version: 1,
         worldSize: normalizeWorldSize(raw.worldSize ?? DEFAULT_SCENE_WORLD_SIZE),
         ...(camera ? { camera } : {}),
+        ...(Object.keys(environment).length > 0 ? { environment } : {}),
         ...(isRecord(raw.gravity) &&
         isFiniteNumber(raw.gravity.x) &&
         isFiniteNumber(raw.gravity.y) &&

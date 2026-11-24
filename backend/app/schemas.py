@@ -166,6 +166,8 @@ class LlmQuotaStatus(ApiModel):
     limit: int
     used: int
     remaining: int
+    # limit <= 0 时为 True：开发阶段不限，前端显示「不限」
+    unlimited: bool = False
     # 次日 UTC 零点
     reset_at: datetime
 

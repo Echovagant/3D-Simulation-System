@@ -76,6 +76,34 @@
             </div>
           </div>
 
+          <!-- 点击施力：默认关闭，关闭时点击视口只做选中（原行为） -->
+          <div class="toolbar-group impulse-group">
+            <label class="impulse-toggle" title="开启后点击动态刚体，沿相机水平朝向施加冲量">
+              <input type="checkbox" v-model="impulseEnabled" />
+              <span>点击施力</span>
+            </label>
+            <div class="speed-control">
+              <label for="lab-impulse-strength">力度:</label>
+              <select
+                id="lab-impulse-strength"
+                v-model="impulseStrength"
+                :disabled="!impulseEnabled"
+                title="轻 1 / 中 3 / 重 6 N·s"
+              >
+                <option value="light">轻 1 N·s</option>
+                <option value="medium">中 3 N·s</option>
+                <option value="heavy">重 6 N·s</option>
+              </select>
+            </div>
+            <span class="impulse-count" title="本次页面内累计施加冲量的次数">
+              已施加 {{ impulseCount }} 次
+            </span>
+            <InfoTip
+              label="关于点击施力"
+              text="开启后点击动态刚体，会沿相机当前的水平朝向施加冲量，垂直方向另有 0.5 的上抬；静态与运动学物体不受力。关闭开关即恢复原来的点击选中行为。"
+            />
+          </div>
+
           <div class="toolbar-group">
             <div class="preset-selector">
               <select
@@ -361,6 +389,12 @@ import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
 import { normalizeSceneDocument } from '@/utils/sceneDocument'
+import {
+  applyClickImpulse,
+  computeClickImpulse,
+  getImpulseMagnitude,
+  type ImpulseStrength,
+} from '@/utils/objectImpulse'
 import type { SceneDocument, SceneDocumentObject, SceneIndexEntry } from '@/types'
 
 // 引入状态管理
@@ -410,6 +444,16 @@ const message = ref('')
 const messageTimeout = ref<number | null>(null)
 const selectedObject = ref<Object3D | null>(null)
 const fps = ref(0)
+
+/**
+ * 「点击施力」：默认关闭，关闭时点击视口只做选中（原行为）。
+ *
+ * 开启后点击动态刚体，沿相机水平朝前方向施加冲量；力度三档对应
+ * 水平冲量 1 / 3 / 6 N·s（垂直另加 0.5 上抬，见 utils/objectImpulse）。
+ */
+const impulseEnabled = ref(false)
+const impulseStrength = ref<ImpulseStrength>('medium')
+const impulseCount = ref(0)
 
 /**
  * 物理初始化的 loading / 失败态。
@@ -812,9 +856,37 @@ const clearPhysicsObjects = () => {
   sceneRevision.value += 1
 }
 
+/**
+ * 对点击到的物体施加一次冲量。
+ *
+ * 方向取相机世界朝向的水平分量（纯函数负责归一化与零向量兜底），
+ * 静态 / 运动学物体由 applyClickImpulse 拒绝，这里只负责提示与计数。
+ */
+const applyImpulseToObject = (object: THREE.Object3D) => {
+  if (!camera) return
+
+  const forward = camera.getWorldDirection(new THREE.Vector3())
+  const impulse = computeClickImpulse(forward, impulseStrength.value)
+
+  if (!applyClickImpulse(object, impulse)) {
+    displayMessage('静态 / 运动学物体不能施加冲量')
+    return
+  }
+
+  impulseCount.value += 1
+  displayMessage(
+    `已施加 ${getImpulseMagnitude(impulseStrength.value)} N·s（第 ${impulseCount.value} 次）`,
+  )
+}
+
 // 处理鼠标点击事件，选择物体
 const handleMouseClick = (event: MouseEvent) => {
   if (!renderer || !camera || !scene) return
+
+  // 射线依赖相机与物体的世界矩阵：首帧渲染之前它们还是单位阵，此时点击会
+  // 投出错误射线 / 命中错误位置。先强制刷新一次，保证「点哪选哪」不依赖渲染时序。
+  camera.updateMatrixWorld()
+  scene.updateMatrixWorld()
 
   // 计算鼠标在归一化设备坐标中的位置
   const rect = renderer.domElement.getBoundingClientRect()
@@ -855,6 +927,11 @@ const handleMouseClick = (event: MouseEvent) => {
 
       // 高亮选中物体
       setHighlight(selectedObject.value, true)
+
+      // 开启「点击施力」时，选中后顺带施加一次冲量（选中行为保持不变）
+      if (impulseEnabled.value) {
+        applyImpulseToObject(physicsObject as THREE.Object3D)
+      }
     }
   }
 }
@@ -1801,6 +1878,46 @@ onMounted(() => {
 .speed-control input {
   width: 80px;
   accent-color: var(--accent);
+}
+
+/* 点击施力：开关 + 力度 + 计数，与速度控件同一行高，不抢主工具栏的视觉权重 */
+.impulse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 14px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.impulse-toggle input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.impulse-group select {
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background-color: var(--bg-inset);
+  color: var(--text-1);
+  color-scheme: dark;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+}
+
+.impulse-group select:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+.impulse-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
 }
 
 .preset-selector {

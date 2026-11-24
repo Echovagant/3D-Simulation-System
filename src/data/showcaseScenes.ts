@@ -49,6 +49,12 @@ interface PrimitiveSpec {
   rotation?: Vec3
   color: number
   bodyType?: 'static' | 'dynamic'
+  /** 质量（缺省 1）；对抗类场景用不同质量体现不对称 */
+  mass?: number
+  /** 摩擦系数 0~1（缺省沿用校验层的默认值） */
+  friction?: number
+  /** 恢复系数 0~1（缺省沿用校验层的默认值） */
+  restitution?: number
 }
 
 const vec = ([x, y, z]: Vec3) => ({ x, y, z })
@@ -65,7 +71,9 @@ const toObject = (sceneId: string, spec: PrimitiveSpec): SceneDocumentObject => 
   physics: {
     type: spec.bodyType ?? 'static',
     shape: spec.type === 'cube' ? 'box' : spec.type === 'sphere' ? 'sphere' : 'mesh',
-    mass: 1,
+    mass: spec.mass ?? 1,
+    ...(spec.friction !== undefined ? { friction: spec.friction } : {}),
+    ...(spec.restitution !== undefined ? { restitution: spec.restitution } : {}),
   },
 })
 
@@ -165,6 +173,33 @@ const galileo = makeScene({
     // 教具：长凳与讲台，让场景像一间真的实验室
     { key: 'bench', type: 'cube', name: '长凳', position: [10, 0.75, -3], scale: [4, 1.2, 1.6], color: STEEL },
     { key: 'podium', type: 'cube', name: '讲台', position: [-13, 0.8, 5], scale: [2.6, 1.3, 2.2], color: 0x596775 },
+  ],
+})
+
+// ── 1.5 教学：双刚体对抗 · 推挤 ──────────────────────────────────────────
+// 两块质量、摩擦都不同的动态刚体面对面放在同一块地板上，
+// 点播放后靠重力落稳，再配合实验室的「点击施力」制造推挤。
+const adversarialPush = makeScene({
+  id: 'adversarial-push',
+  name: '双刚体对抗 · 推挤',
+  audience: '教学',
+  description:
+    '两块质量与摩擦不同的刚体面对面立在同一块场地上，配合仿真实验室的「点击施力」观察动量传递与摩擦消耗。',
+  tags: ['对抗', '动量', '推挤', '碰撞'],
+  difficulty: '进阶',
+  estimatedMinutes: 10,
+  camera: {
+    position: { x: 0, y: 4.2, z: 7.5 },
+    target: { x: 0, y: 1.1, z: 0 },
+    fov: 50,
+  },
+  primitives: [
+    { key: 'floor', type: 'cube', name: '对抗场地', position: [0, 0.15, 0], scale: [24, 0.3, 15], color: 0x333e49 },
+    { key: 'backdrop', type: 'cube', name: '背景墙', position: [0, 0.7, -2.6], scale: [10, 1.4, 0.3], color: INK },
+
+    // 对抗双方：质量与摩擦都不同，推挤后的位移不对称
+    { key: 'challenger', type: 'cube', name: '轻刚体（质量 2）', position: [-2, 1.5, 0], scale: [2.4, 2.4, 2.4], color: CYAN, bodyType: 'dynamic', mass: 2, friction: 0.05, restitution: 0.35 },
+    { key: 'defender', type: 'cube', name: '重刚体（质量 4）', position: [2, 1.5, 0], scale: [2.4, 2.4, 2.4], color: ORANGE, bodyType: 'dynamic', mass: 4, friction: 0.6, restitution: 0.35 },
   ],
 })
 
@@ -478,6 +513,7 @@ const campusPlaza = makeScene({
 
 export const SHOWCASE_SCENES: ShowcaseScene[] = [
   galileo,
+  adversarialPush,
   arena,
   showroom,
   skyline,

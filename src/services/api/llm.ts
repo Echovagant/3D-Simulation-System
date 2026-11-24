@@ -77,6 +77,8 @@ export interface LlmQuota {
   limit: number
   used: number
   remaining: number
+  /** limit <= 0：开发阶段不限 */
+  unlimited?: boolean
   resetAt: string
 }
 

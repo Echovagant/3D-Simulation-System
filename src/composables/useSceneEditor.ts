@@ -11,7 +11,7 @@ import {
 import { useModelStore } from '../stores/modelStore'
 import { loadRapier } from './loadRapier'
 import { createWedgeGeometry, WEDGE_INDICES, WEDGE_VERTICES } from '../utils/primitiveFactory'
-import type { ScenePrimitiveSpec } from '@/types'
+import type { ScenePrimitiveSpec, SceneEnvironment } from '@/types'
 import { simulationConfig } from '../config/simulation'
 import {
   PRIMITIVE_PALETTE,
@@ -21,6 +21,7 @@ import {
 import { planSpawnPosition } from '../utils/spawnPlanner'
 import { RENDER_POWER_PREFERENCE } from '../config/rendering'
 import { createFixedStepAccumulator } from '../utils/fixedStepAccumulator'
+import { DEFAULT_SCENE_ENVIRONMENT, resolveEnvironment } from '../utils/sceneEnvironment'
 import {
   applyCinematicRenderer,
   applySceneAtmosphere,
@@ -171,6 +172,10 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   let groundRigidBody: RigidBody | null = null
   let gridHelper: THREE.GridHelper | null = null
   let sunLight: THREE.DirectionalLight | null = null
+  // 环境与灯光面板要实时改的灯：主光之外的三盏在这里留引用
+  let ambientLight: THREE.AmbientLight | null = null
+  let fillLight: THREE.DirectionalLight | null = null
+  let rimLight: THREE.DirectionalLight | null = null
 
   // 状态回调
   const onInitSuccess = ref<() => void>(() => {})
@@ -237,6 +242,8 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
       // 添加光源
       addLights(currentWorldSize)
+      // 灯光建好后立刻套上当前环境：重新进入编辑器时要沿用上次调好的灯光
+      applyEnvironment(store.environment)
 
       // 添加辅助工具
       addHelpers(currentWorldSize)
@@ -311,7 +318,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   const addLights = (size: number): void => {
     if (!scene) return
 
-    const ambientLight = new THREE.AmbientLight(
+    ambientLight = new THREE.AmbientLight(
       0xffffff,
       SCENE_PRESENTATION.ambientIntensity,
     )
@@ -341,7 +348,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     sunLight = directionalLight
 
     // 补光不投影：它的职责是「让暗部有细节」，不是再造一套阴影
-    const fillLight = new THREE.DirectionalLight(
+    fillLight = new THREE.DirectionalLight(
       SCENE_PRESENTATION.fillLight,
       SCENE_PRESENTATION.fillIntensity,
     )
@@ -349,9 +356,63 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     scene.add(fillLight)
 
     // 轮廓光：从主体背后打冷光，把深色结构的边缘从背景里「描」出来
-    const rimLight = new THREE.DirectionalLight(SCENE_PRESENTATION.rimLight, SCENE_PRESENTATION.rimIntensity)
+    rimLight = new THREE.DirectionalLight(SCENE_PRESENTATION.rimLight, SCENE_PRESENTATION.rimIntensity)
     rimLight.position.set(-size * 0.15, size * 0.5, -size * 0.65)
     scene.add(rimLight)
+  }
+
+  /**
+   * 应用环境与灯光（面板、场景加载共用的唯一入口）。
+   *
+   * 只改「环境该管的东西」：背景色、雾、四盏灯的强度与主光颜色。
+   * 阴影范围 / 灯光位置 / 相机都不动——那些归 initEditor 与 setWorldSize，
+   * 在这里顺手改会让「切场地」和「改灯光」互相打架。
+   */
+  const applyEnvironment = (raw: SceneEnvironment | null | undefined): boolean => {
+    if (!scene) return false
+
+    const environment = resolveEnvironment(raw)
+
+    // 先回到统一口径（垂直渐变背景 + 按场地换算的雾），再按环境覆盖：
+    // 默认背景下保留渐变，只有用户显式换了背景色才改成纯色。
+    applySceneAtmosphere(scene, currentWorldSize)
+    if (environment.background !== DEFAULT_SCENE_ENVIRONMENT.background) {
+      scene.background = new THREE.Color(environment.background)
+    }
+    if (environment.fogEnabled) {
+      // 默认雾距按场地边长换算：用户没调过雾时保留 applySceneAtmosphere 的结果，
+      // 换 20 / 60 场地雾景才不会突然贴脸或消失。
+      const defaultFog =
+        environment.fogColor === DEFAULT_SCENE_ENVIRONMENT.fogColor &&
+        environment.fogNear === DEFAULT_SCENE_ENVIRONMENT.fogNear &&
+        environment.fogFar === DEFAULT_SCENE_ENVIRONMENT.fogFar
+      if (!defaultFog) {
+        const fogColor = new THREE.Color(environment.fogColor).getHex()
+        if (scene.fog instanceof THREE.Fog) {
+          scene.fog.color.setHex(fogColor)
+          scene.fog.near = environment.fogNear
+          scene.fog.far = environment.fogFar
+        } else {
+          scene.fog = new THREE.Fog(fogColor, environment.fogNear, environment.fogFar)
+        }
+      }
+    } else {
+      scene.fog = null
+    }
+
+    if (ambientLight) ambientLight.intensity = environment.ambientIntensity
+    if (sunLight) {
+      sunLight.intensity = environment.sunIntensity
+      sunLight.color.set(environment.sunColor)
+    }
+    if (fillLight) fillLight.intensity = environment.fillIntensity
+    if (rimLight) rimLight.intensity = environment.rimIntensity
+
+    return true
+  }
+
+  const handleApplySceneEnvironment = (event: Event): void => {
+    applyEnvironment((event as CustomEvent).detail)
   }
 
   // 添加辅助工具
@@ -456,6 +517,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
     // 背景与雾跟着场地走：40 的雾挂在 60 的场地上会把远处结构提前吃掉
     applySceneAtmosphere(scene, size)
+    // 环境（尤其是雾距）是用户显式调过的：场地切换后重新套一遍，
+    // 否则 applySceneAtmosphere 会把它按场地比例重置掉。
+    applyEnvironment(store.environment)
 
     if (gridHelper) {
       scene.remove(gridHelper)
@@ -609,6 +673,11 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     window.addEventListener('update-material', handleUpdateMaterial)
     // 加载带镜头的场景文档：由 store 在重建完成后派发
     window.addEventListener('apply-scene-camera', handleApplySceneCamera as EventListener)
+    // 环境与灯光：store 改完后由页面派发，统一落到这里的灯光与雾上
+    window.addEventListener(
+      'apply-scene-environment',
+      handleApplySceneEnvironment as EventListener,
+    )
   }
 
   // 解绑事件
@@ -623,6 +692,10 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     // 新增：移除颜色 / 材质修改事件监听器
     window.removeEventListener('update-material', handleUpdateMaterial)
     window.removeEventListener('apply-scene-camera', handleApplySceneCamera as EventListener)
+    window.removeEventListener(
+      'apply-scene-environment',
+      handleApplySceneEnvironment as EventListener,
+    )
   }
 
   // 移除指定 uuid 对应的刚体（若存在）。返回是否真的移除了。
@@ -1545,6 +1618,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       gridHelper = null
     }
     sunLight = null
+    ambientLight = null
+    fillLight = null
+    rimLight = null
     if (scene) {
       scene.clear()
       scene = null
@@ -1586,6 +1662,8 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     // 取景：聚焦当前场景 / 应用场景文档里的镜头
     focusScene,
     applySceneCamera,
+    // 环境与灯光：改背景、雾、四盏灯的强度与主光颜色
+    applyEnvironment,
     getIsSceneInitialized: () => isSceneInitialized,
     // 刚体账本：刚体生命周期的唯一所有者在这里，外部只能读、不能改
     removeRigidBodyByUuid,

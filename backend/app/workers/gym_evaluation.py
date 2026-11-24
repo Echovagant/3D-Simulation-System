@@ -277,6 +277,19 @@ async def run_gym_evaluation(ctx: dict[str, Any], job_id: str) -> None:
         session.close()
 
 
+async def _reap_on_startup(ctx: dict[str, Any]) -> None:
+    """启动清理：上次进程崩溃留下的 running 任务标 failed。"""
+    session = SessionLocal()
+    try:
+        count = evals.reap_interrupted_jobs(session)
+        if count:
+            logger.warning("worker 启动：%s 个中断任务已标记 failed", count)
+    except Exception:  # noqa: BLE001
+        logger.exception("worker 启动中断任务清理失败")
+    finally:
+        session.close()
+
+
 class WorkerSettings:
     """ARQ worker 配置。入口：``uv run arq app.workers.gym_evaluation.WorkerSettings``。"""
 
@@ -288,3 +301,5 @@ class WorkerSettings:
     # 评测可能是分钟级（LLM 每 N 步一次），给足 1 小时。
     job_timeout = 3600
     keep_result = 3600
+    # 进程重启后把上一次的 running 任务收尾，避免前端永远轮询 running
+    on_startup = _reap_on_startup

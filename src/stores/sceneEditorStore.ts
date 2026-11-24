@@ -11,6 +11,8 @@ import * as THREE from 'three'
 import type {
   SceneDocument,
   SceneDocumentObject,
+  SceneEnvironment,
+  SceneEnvironmentPreset,
   SceneIndexEntry,
   SceneMaterialSettings,
   SceneObject,
@@ -34,6 +36,13 @@ import {
   type AlignBox,
   type AlignMode,
 } from '@/utils/sceneAlign'
+import {
+  diffSceneEnvironment,
+  getEnvironmentPresetValues,
+  normalizeSceneEnvironment,
+  resolveEnvironment,
+  type ResolvedSceneEnvironment,
+} from '@/utils/sceneEnvironment'
 
 // 仿真侧状态：播放/暂停/速度，以及由固定步长累加器推进出来的仿真时钟
 export type SimulationState = {
@@ -232,6 +241,37 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
   const worldSize = ref<SceneWorldSize>(DEFAULT_SCENE_WORLD_SIZE)
   const setWorldSize = (value: unknown) => {
     worldSize.value = normalizeWorldSize(value)
+  }
+
+  /**
+   * 环境与灯光。
+   *
+   * 存的是补齐后的完整状态（不是「用户改过的那几项」）：面板滑杆要显示当前值，
+   * 加载文档时也应该能明确回到默认观感。写文档时才按「是否等于默认」决定省不省。
+   */
+  const environment = ref<ResolvedSceneEnvironment>(resolveEnvironment())
+
+  /**
+   * 改环境：只覆盖用户真正动的字段，非法值逐项丢弃（保留原值）。
+   *
+   * 渲染层由 SceneEditor 监听这个 ref 的变化后统一应用（见 apply-scene-environment 事件），
+   * store 不直接碰 three.js。
+   */
+  const setEnvironment = (patch: SceneEnvironment) => {
+    environment.value = resolveEnvironment({
+      ...environment.value,
+      ...normalizeSceneEnvironment(patch),
+    })
+  }
+
+  /** 回到默认观感 */
+  const resetEnvironment = () => {
+    environment.value = resolveEnvironment()
+  }
+
+  /** 套用预设 */
+  const applyEnvironmentPreset = (preset: SceneEnvironmentPreset) => {
+    environment.value = getEnvironmentPresetValues(preset)
   }
 
   /**
@@ -673,6 +713,8 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
   ): SceneDocument => {
     const now = new Date().toISOString()
     const activeCamera = camera.value
+    // 环境只写「与默认不同的字段」：整份补齐值会把默认雾距钉死在文档里
+    const environmentPatch = diffSceneEnvironment(environment.value)
     const cameraSpec =
       options.includeCamera !== false && activeCamera instanceof THREE.PerspectiveCamera
         ? {
@@ -694,6 +736,9 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       version: 1,
       worldSize: worldSize.value,
       ...(cameraSpec ? { camera: cameraSpec } : {}),
+      // 默认观感不写进文档：旧版本读到的都是「没有 environment = 默认」，
+      // 保存时省掉这一整段，文档也更干净。
+      ...(Object.keys(environmentPatch).length > 0 ? { environment: environmentPatch } : {}),
       objects: objects.value.map((obj) => toDocumentObject(obj)),
     }
   }
@@ -1116,6 +1161,10 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     if (doc.camera) {
       window.dispatchEvent(new CustomEvent('apply-scene-camera', { detail: doc.camera }))
     }
+
+    // 环境与灯光随文档恢复；文档没带这一项时明确回到默认观感，
+    // 而不是沿用上一个场景调出来的灯光。
+    environment.value = resolveEnvironment(doc.environment)
 
     if (wasPlaying) simulationState.isPlaying = true
     return { ok: true, restored, total }
@@ -1606,6 +1655,8 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     selectedObjectUuid.value = null
     selectedObjectUuids.value = []
     simulationState.isPlaying = false
+    // 清场 = 一张新画布：环境与灯光也回默认，避免下一个场景带着上一个的灯光
+    environment.value = resolveEnvironment()
   }
 
   /**
@@ -1654,6 +1705,11 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     selectedObjects,
     worldSize,
     viewTarget,
+    /** 当前环境与灯光（补齐后的完整状态） */
+    environment,
+    setEnvironment,
+    resetEnvironment,
+    applyEnvironmentPreset,
     /** 资源中心带过来的待应用材质预设 id（sessionStorage 兜底） */
     pendingMaterialId,
     setPendingMaterialId,

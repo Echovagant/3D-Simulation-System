@@ -223,7 +223,8 @@
           />
         </span>
         <span v-if="llm.quota" class="ai-fs-xs ai-t-faint">
-          今日剩余 {{ llm.quota.remaining }} / {{ llm.quota.limit }}
+          <template v-if="llm.quota.unlimited">今日调用不限（已用 {{ llm.quota.used }}）</template>
+          <template v-else>今日剩余 {{ llm.quota.remaining }} / {{ llm.quota.limit }}</template>
         </span>
       </div>
       <ul class="ai-space-y-1">

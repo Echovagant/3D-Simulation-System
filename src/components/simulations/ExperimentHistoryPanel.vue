@@ -46,6 +46,14 @@
           </button>
           <button
             type="button"
+            class="run-report"
+            title="生成可下载、可打印的实验报告"
+            @click="generateReport(run)"
+          >
+            生成报告
+          </button>
+          <button
+            type="button"
             class="run-delete"
             title="从本地存储删除这条记录"
             @click="remove(run)"
@@ -67,6 +75,7 @@ import {
   type ExperimentRun,
   type ExperimentRunSource,
 } from '@/stores/experimentRunStore'
+import { downloadExperimentReport } from '@/utils/experimentReport'
 
 /**
  * 运行记录面板。
@@ -99,6 +108,11 @@ const formatTime = (iso: string): string => {
 const remove = (run: ExperimentRun): void => {
   // 失败时 store.lastError 会给可读原因，面板顶部直接展示
   runStore.removeRun(run.id)
+}
+
+/** 生成并下载这条运行的自包含 HTML 报告（Blob + <a download>，无后端） */
+const generateReport = (run: ExperimentRun): void => {
+  downloadExperimentReport(run)
 }
 
 onMounted(() => {
@@ -174,6 +188,7 @@ onMounted(() => {
 }
 
 .run-replay,
+.run-report,
 .run-delete {
   padding: 0.25rem 0.625rem;
   border: 1px solid var(--border-subtle);
@@ -197,6 +212,16 @@ onMounted(() => {
   background: var(--accent-soft);
 }
 
+.run-report {
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+
+.run-report:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
 .run-delete:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
@@ -204,6 +229,7 @@ onMounted(() => {
 }
 
 .run-replay:focus-visible,
+.run-report:focus-visible,
 .run-delete:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

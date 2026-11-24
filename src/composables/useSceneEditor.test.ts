@@ -5,6 +5,7 @@ import { defineComponent, h } from 'vue'
 import * as THREE from 'three'
 import { useSceneEditor } from './useSceneEditor'
 import { useSceneEditorStore } from '../stores/sceneEditorStore'
+import { DEFAULT_SCENE_ENVIRONMENT } from '../utils/sceneEnvironment'
 
 type Editor = ReturnType<typeof useSceneEditor>
 
@@ -570,6 +571,121 @@ describe('变换写回物理引擎', () => {
     store.updateObject(uuid, { name: 'Renamed' })
 
     expect(body.translation()).toEqual(before)
+  })
+})
+
+describe('环境与灯光的应用', () => {
+  const wrappers: VueWrapper[] = []
+
+  const createEditor = (): Editor => {
+    let editor: Editor | undefined
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          editor = useSceneEditor(null)
+          return () => h('div')
+        },
+      }),
+    )
+    wrappers.push(wrapper)
+    return editor!
+  }
+
+  const initEditor = async (): Promise<Editor> => {
+    const editor = createEditor()
+    const ok = await editor.initEditor()
+    expect(ok).toBe(true)
+    return editor
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    rapierMock.removedBodies.length = 0
+    rapierMock.lastWorld = null
+    rapierMock.throwOnRemove = false
+  })
+
+  afterEach(() => {
+    while (wrappers.length) {
+      wrappers.pop()?.unmount()
+    }
+  })
+
+  it('未初始化时 applyEnvironment 返回 false 且不抛错', () => {
+    const editor = createEditor()
+    expect(() => editor.applyEnvironment({ sunIntensity: 1 })).not.toThrow()
+    expect(editor.applyEnvironment({ sunIntensity: 1 })).toBe(false)
+  })
+
+  it('applyEnvironment 改背景、雾与四盏灯的强度 / 主光颜色', async () => {
+    const editor = await initEditor()
+    const scene = editor.getScene()
+    expect(scene).toBeTruthy()
+
+    expect(
+      editor.applyEnvironment({
+        background: '#102030',
+        fogEnabled: true,
+        fogColor: '#102030',
+        fogNear: 5,
+        fogFar: 25,
+        ambientIntensity: 0.5,
+        sunIntensity: 1.5,
+        sunColor: '#ff0000',
+        fillIntensity: 0.2,
+        rimIntensity: 0.3,
+      }),
+    ).toBe(true)
+
+    expect((scene!.background as THREE.Color).getHexString()).toBe('102030')
+
+    const fog = scene!.fog as THREE.Fog
+    expect(fog).toBeInstanceOf(THREE.Fog)
+    expect(fog.near).toBe(5)
+    expect(fog.far).toBe(25)
+
+    const ambient = scene!.children.find(
+      (child) => (child as THREE.AmbientLight).isAmbientLight,
+    ) as THREE.AmbientLight
+    expect(ambient.intensity).toBe(0.5)
+
+    const directionals = scene!.children.filter(
+      (child) => (child as THREE.DirectionalLight).isDirectionalLight,
+    ) as THREE.DirectionalLight[]
+    const intensities = directionals.map((light) => light.intensity)
+    expect(intensities).toContain(1.5)
+    expect(intensities).toContain(0.2)
+    expect(intensities).toContain(0.3)
+
+    const sun = directionals.find((light) => light.intensity === 1.5)!
+    expect(sun.color.getHexString()).toBe('ff0000')
+  })
+
+  it('关闭雾时 scene.fog 为 null；回到默认背景时仍可渲染', async () => {
+    const editor = await initEditor()
+    const scene = editor.getScene()!
+
+    editor.applyEnvironment({ fogEnabled: false })
+    expect(scene.fog).toBeNull()
+
+    editor.applyEnvironment({ background: DEFAULT_SCENE_ENVIRONMENT.background })
+    expect((scene.background as THREE.Color).getHexString()).toBe('121820')
+  })
+
+  it('初始化后自动套用 store 里已有的环境', async () => {
+    const store = useSceneEditorStore()
+    store.setEnvironment({ sunIntensity: 0.4, background: '#223344' })
+
+    const editor = await initEditor()
+    const scene = editor.getScene()!
+
+    expect((scene.background as THREE.Color).getHexString()).toBe('223344')
+    const sun = scene.children.find(
+      (child) =>
+        (child as THREE.DirectionalLight).isDirectionalLight &&
+        (child as THREE.DirectionalLight).intensity === 0.4,
+    )
+    expect(sun).toBeTruthy()
   })
 })
 

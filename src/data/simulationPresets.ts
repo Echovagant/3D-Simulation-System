@@ -319,4 +319,83 @@ export const simulationPresets: PresetCatalogEntry[] = [
       ],
     },
   },
+  {
+    id: 'adversarial-push',
+    name: '双刚体对抗 · 推挤',
+    description: '两个质量与摩擦不同的球体从左右斜坡滚落，在中央相撞推挤',
+    thumbnail: createThumbnail('双刚体对抗', 'props'),
+    experiment: {
+      purpose:
+        '动量在推挤中的传递与消耗：质量、摩擦不同，碰撞前后各自的速度变化不再对称',
+      observations: [
+        '左侧球质量 2、摩擦 0.02；右侧球质量 4、摩擦 0.35——同样坡高下滚落速度不同',
+        '两球在中央地面相撞，观察轻球被推开的距离与重球的减速幅度',
+        '开启「点击施力」可手动沿相机方向给某一边加冲量，制造不对等推挤',
+        '把地面摩擦调大，滚落距离变短，碰撞前的动量明显减小',
+      ],
+      assignments: [
+        '作业：用「数据记录」导出两球碰撞前后的位置-时间曲线，估算各自速度并核对动量变化，说明摩擦带走了多少动量',
+        '作业：用「点击施力」分别给轻球、重球施加 1 / 3 / 6 N·s 的冲量，记录位移并与「冲量越大位移越大」的定性判断对照',
+      ],
+    },
+    scene: {
+      name: '双刚体对抗 · 推挤',
+      gravity: { x: 0, y: -9.81, z: 0 },
+      objects: [
+        // 地面：与其它预设同一规格，保证可对照
+        {
+          id: 'ground',
+          type: 'box',
+          name: '地面',
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 10, y: 0.1, z: 10 },
+          physics: { type: 'static', mass: 0, friction: 0.5, restitution: 0.1 },
+          color: COLORS.concrete,
+        },
+        // 左右两块相向的斜坡：低端朝中央，球滚下来后在中间相遇
+        {
+          id: 'ramp-left',
+          type: 'box',
+          name: '左斜坡',
+          position: { x: -3, y: 0.5, z: 0 },
+          rotation: { x: 0, y: 0, z: -0.3 },
+          scale: { x: 3, y: 0.1, z: 2 },
+          physics: { type: 'static', mass: 0, friction: 0.5, restitution: 0.1 },
+          color: COLORS.wood,
+        },
+        {
+          id: 'ramp-right',
+          type: 'box',
+          name: '右斜坡',
+          position: { x: 3, y: 0.5, z: 0 },
+          rotation: { x: 0, y: 0, z: 0.3 },
+          scale: { x: 3, y: 0.1, z: 2 },
+          physics: { type: 'static', mass: 0, friction: 0.5, restitution: 0.1 },
+          color: COLORS.wood,
+        },
+        // 对抗双方：质量与摩擦都不同，碰撞结果不对称
+        {
+          id: 'challenger',
+          type: 'sphere',
+          name: '轻球（质量 2）',
+          position: { x: -4, y: 1.45, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          physics: { type: 'dynamic', mass: 2, friction: 0.02, restitution: 0.6 },
+          color: COLORS.blue,
+        },
+        {
+          id: 'defender',
+          type: 'sphere',
+          name: '重球（质量 4）',
+          position: { x: 4, y: 1.45, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          physics: { type: 'dynamic', mass: 4, friction: 0.35, restitution: 0.4 },
+          color: COLORS.red,
+        },
+      ],
+    },
+  },
 ]

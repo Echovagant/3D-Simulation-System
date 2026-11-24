@@ -62,6 +62,7 @@
           </button>
         </div>
         <div v-show="editorTab === 'props'" class="side-body">
+          <EnvironmentPanel />
           <PropertyPanel />
         </div>
         <div v-show="editorTab === 'scenes'" class="side-body">
@@ -84,6 +85,7 @@ import * as THREE from 'three'
 import ThreeScene from '@/components/three/core/ThreeScene.vue'
 import Toolbar from '@/components/three/panels/Toolbar.vue'
 import PropertyPanel from '@/components/three/panels/PropertyPanel.vue'
+import EnvironmentPanel from '@/components/three/panels/EnvironmentPanel.vue'
 import SceneList from '@/components/three/panels/SceneList.vue'
 import Viewport from '@/components/three/panels/Viewport.vue'
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
@@ -339,6 +341,22 @@ watch(
   () => sceneStore.worldSize,
   (size) => {
     sceneMethods.value.setWorldSize(size)
+  },
+)
+
+/**
+ * 环境与灯光的实时预览。
+ *
+ * store 只存数据，不碰 three.js；真正的背景 / 雾 / 灯光由 useSceneEditor 应用。
+ * 两者用与镜头相同的 window 事件桥接（apply-scene-environment）：
+ * 面板改环境、加载存档 / 模板都会改 store.environment，这里统一派发。
+ */
+watch(
+  () => sceneStore.environment,
+  (environment) => {
+    window.dispatchEvent(
+      new CustomEvent('apply-scene-environment', { detail: { ...environment } }),
+    )
   },
 )
 

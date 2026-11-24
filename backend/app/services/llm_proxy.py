@@ -659,7 +659,8 @@ def complete(
 
     limit = settings.llm_quota_per_day
     used = llm_audit.count_today(session, owner_token)
-    if used >= limit:
+    # 0 / 负数 = 开发阶段不限；正整数才拦
+    if limit > 0 and used >= limit:
         # 额度用满**不该**打厂商——省用户的钱。
         raise ApiError(
             status_code=429,

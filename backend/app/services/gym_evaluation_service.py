@@ -188,6 +188,26 @@ def mark_finished(session: Session, job_id: str, status: str, error: str | None 
     session.commit()
 
 
+def reap_interrupted_jobs(session: Session) -> int:
+    """worker 启动时把上次进程遗留的 running 任务标成 failed。
+
+    Gym 会话是进程内存态：进程崩溃/重启后，正在跑的会话已经不存在，
+    任务会永远停在 running。启动清理让前端至少能拿到终态并重新提交；
+    未开始的排队任务在 Redis 里，重启后会继续。
+    """
+    result = session.execute(
+        update(GymEvaluationJob)
+        .where(GymEvaluationJob.status == JOB_RUNNING)
+        .values(
+            status=JOB_FAILED,
+            error="worker 重启，任务中断，请重新提交",
+            updated_at=utcnow(),
+        )
+    )
+    session.commit()
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
 def request_cancel(session: Session, job: GymEvaluationJob) -> GymEvaluationJob:
     """软取消：只改状态，worker 在每一步前查到这个状态就停。幂等。"""
     if job.status in TERMINAL_STATUSES:

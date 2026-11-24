@@ -45,6 +45,30 @@ const requestFields = (spec, op) => {
   )
 }
 
+/**
+ * 取 JSON 响应体的顶层字段（只处理对象；数组/无 body 的端点跳过）。
+ *
+ * 与请求字段同理：响应 schema 的纯字段变更也要在契约文档里留下可见 diff，
+ * 否则 `unlimited` 这类字段改了 CI 会误判「没同步」。
+ */
+const responseFields = (spec, op) => {
+  const responses = op.responses ?? {}
+  const ok = responses['200'] ?? responses['201'] ?? responses['202']
+  const schema = resolveSchema(spec, ok?.content?.['application/json']?.schema)
+  if (
+    !schema ||
+    schema.type === 'array' ||
+    typeof schema.properties !== 'object' ||
+    schema.properties === null
+  ) {
+    return null
+  }
+  const required = new Set(Array.isArray(schema.required) ? schema.required : [])
+  return Object.keys(schema.properties).map((name) =>
+    required.has(name) ? `${name}*` : name,
+  )
+}
+
 /** 规格里有几个端点（路径 × 方法）。路径数与端点数不是一回事，别混用。 */
 export const countEndpoints = (spec) => {
   let count = 0
@@ -70,6 +94,7 @@ export const renderContract = (spec) => {
         operation: op.operationId ?? '',
         summary: describe(op),
         fields: requestFields(spec, op),
+        response: responseFields(spec, op),
       })
     }
   }
@@ -98,6 +123,17 @@ export const renderContract = (spec) => {
       .filter((r) => r.fields && r.fields.length > 0)
       .map((r) => `- \`${r.method} ${r.path}\`：${r.fields.join('、')}`),
     ...(rows.some((r) => r.fields && r.fields.length > 0) ? [] : ['- 无 JSON 请求体']),
+    '',
+    '## 响应字段（顶层对象）',
+    '',
+    '`*` 表示必填字段；只列顶层字段，数组响应与无 body 的端点不列。',
+    '',
+    ...rows
+      .filter((r) => r.response && r.response.length > 0)
+      .map((r) => `- \`${r.method} ${r.path}\`：${r.response.join('、')}`),
+    ...(rows.some((r) => r.response && r.response.length > 0)
+      ? []
+      : ['- 无对象响应']),
     '',
     '## 统一错误形状',
     '',

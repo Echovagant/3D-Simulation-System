@@ -401,7 +401,21 @@ def test_worker_survives_and_reports_per_run_errors(client: TestClient, fake_que
     assert _get_status(client, job_id)["status"] == "succeeded"
 
 
-def test_worker_leaves_a_canceled_job_alone(client: TestClient, fake_queue: FakePool):
+def test_worker_startup_reaps_running_jobs(client: TestClient) -> None:
+    """worker 崩溃/重启后，遗留 running 任务必须收尾，不能永远挂起。"""
+    job_id = _submit(client)["jobId"]
+    with SessionLocal() as session:
+        assert svc.mark_running(session, job_id)
+
+    with SessionLocal() as session:
+        assert svc.reap_interrupted_jobs(session) >= 1
+
+    body = _get_status(client, job_id)
+    assert body["status"] == "failed"
+    assert "worker 重启" in body["error"]
+
+
+def test_worker_leaves_a_canceled_job_alone(client: TestClient) -> None:
     job_id = _submit(client)["jobId"]
     client.post(f"/api/gym/evaluations/{job_id}/cancel", headers={"X-Owner-Token": OWNER})
 

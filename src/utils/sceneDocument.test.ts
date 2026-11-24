@@ -282,3 +282,66 @@ describe('场景文档导入校验', () => {
     expect(parsed.error).toContain('上限')
   })
 })
+
+describe('场景文档的环境与灯光', () => {
+  it('合法 environment 随文档往返保留（颜色统一小写）', () => {
+    const parsed = normalizeSceneDocument({
+      environment: {
+        preset: 'night',
+        background: '#070A10',
+        fogEnabled: true,
+        fogColor: '#070a10',
+        fogNear: 24,
+        fogFar: 90,
+        ambientIntensity: 0.08,
+        sunIntensity: 0.9,
+        sunColor: '#B9D0FF',
+        fillIntensity: 0.35,
+        rimIntensity: 1.1,
+      },
+      objects: [],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.document.environment).toEqual({
+      preset: 'night',
+      background: '#070a10',
+      fogEnabled: true,
+      fogColor: '#070a10',
+      fogNear: 24,
+      fogFar: 90,
+      ambientIntensity: 0.08,
+      sunIntensity: 0.9,
+      sunColor: '#b9d0ff',
+      fillIntensity: 0.35,
+      rimIntensity: 1.1,
+    })
+  })
+
+  it('没有 environment 时文档不写这一项（缺省不写）', () => {
+    const parsed = normalizeSceneDocument({ objects: [] })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.document.environment).toBeUndefined()
+  })
+
+  it('非法 environment 字段被丢弃；全部非法时整项不写', () => {
+    const parsed = normalizeSceneDocument({
+      environment: { background: '蓝', preset: 'sunset', sunIntensity: '很亮' },
+      objects: [],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.document.environment).toBeUndefined()
+  })
+
+  it('部分合法字段保留，非法字段逐项丢弃', () => {
+    const parsed = normalizeSceneDocument({
+      environment: { fogEnabled: false, background: 'not-a-color', sunIntensity: 1.2 },
+      objects: [],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.document.environment).toEqual({ fogEnabled: false, sunIntensity: 1.2 })
+  })
+})

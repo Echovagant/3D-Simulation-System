@@ -138,7 +138,8 @@ def test_quota_endpoint_reports_limit_and_reset(client: TestClient) -> None:
     body = client.get("/api/llm/quota", headers=_headers()).json()
     assert body["limit"] == settings.llm_quota_per_day
     assert body["used"] == 0
-    assert body["remaining"] == body["limit"]
+    assert body["unlimited"] == (body["limit"] <= 0)
+    assert body["remaining"] == (0 if body["unlimited"] else body["limit"] - body["used"])
     assert body["resetAt"]
 
 

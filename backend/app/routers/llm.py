@@ -144,9 +144,11 @@ def quota(
 ) -> LlmQuotaStatus:
     limit = settings.llm_quota_per_day
     used = llm_audit.count_today(session, owner_token)
+    unlimited = limit <= 0
     return LlmQuotaStatus(
         limit=limit,
         used=used,
-        remaining=max(0, limit - used),
+        remaining=0 if unlimited else max(0, limit - used),
+        unlimited=unlimited,
         reset_at=llm_audit.next_day_start(),
     )
