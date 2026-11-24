@@ -365,8 +365,14 @@ export function usePhysics(): PhysicsInstance {
         shape = engine.ColliderDesc.cuboid(0.5, 0.5, 0.5)
     }
 
-    shape.setFriction(physicsData.friction || 0.5)
-    shape.setRestitution(physicsData.restitution || 0.2)
+    // 不能写 `||`：0 是合法的摩擦/弹性（无摩擦冰面、完全非弹性），
+    // 用 || 会被默认值吞掉，与后端逐物体参数对不上。
+    shape.setFriction(
+      typeof physicsData.friction === 'number' ? physicsData.friction : 0.5,
+    )
+    shape.setRestitution(
+      typeof physicsData.restitution === 'number' ? physicsData.restitution : 0.2,
+    )
 
     const isStatic = physicsData.type === 'static' || physicsData.mass === 0
     let rigidBodyDesc: RapierModule.RigidBodyDesc

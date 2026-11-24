@@ -86,6 +86,30 @@ describe('usePhysics —— 地面可配置、固定刚体落在真实位置', (
     expect(ramp.userData.physics.collider).toBeTruthy()
   })
 
+  it('逐物体摩擦/弹性为 0 时不会被默认值吞掉', async () => {
+    const physics = mountPhysics()
+    const scene = new THREE.Scene()
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0x475569 }),
+    )
+    mesh.position.set(0, 1, 0)
+    mesh.userData.physics = {
+      type: 'dynamic',
+      shape: 'box',
+      mass: 1,
+      friction: 0,
+      restitution: 0,
+    }
+    scene.add(mesh)
+
+    await physics.initPhysics(scene)
+
+    const collider = mesh.userData.physics.collider
+    expect(collider.friction()).toBeCloseTo(0, 5)
+    expect(collider.restitution()).toBeCloseTo(0, 5)
+  })
+
   it('地面可以换成演武场那样的自定义尺寸与材质', async () => {
     const physics = mountPhysics()
     const scene = new THREE.Scene()
