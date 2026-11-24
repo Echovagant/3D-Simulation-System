@@ -115,12 +115,26 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
     const shape = raw.physics.shape
     if (typeof physicsType === 'string' && PHYSICS_TYPES.has(physicsType)) {
       if (typeof shape === 'string' && PHYSICS_SHAPES.has(shape)) {
+        const halfExtents = isRecord(raw.physics.halfExtents)
+          ? {
+              x: isFiniteNumber(raw.physics.halfExtents.x)
+                ? Math.abs(raw.physics.halfExtents.x)
+                : 0.5,
+              y: isFiniteNumber(raw.physics.halfExtents.y)
+                ? Math.abs(raw.physics.halfExtents.y)
+                : 0.5,
+              z: isFiniteNumber(raw.physics.halfExtents.z)
+                ? Math.abs(raw.physics.halfExtents.z)
+                : 0.5,
+            }
+          : undefined
         physics = {
           type: physicsType as NonNullable<SceneDocumentObject['physics']>['type'],
           shape: shape as NonNullable<SceneDocumentObject['physics']>['shape'],
           mass: isFiniteNumber(raw.physics.mass) && raw.physics.mass > 0 ? raw.physics.mass : 1,
           friction: readUnitInterval(raw.physics.friction, 0.5),
           restitution: readUnitInterval(raw.physics.restitution, 0.2),
+          ...(halfExtents ? { halfExtents } : {}),
         }
       }
     }

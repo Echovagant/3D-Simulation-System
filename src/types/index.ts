@@ -111,6 +111,11 @@ export interface SceneDocumentObject {
     friction?: number
     /** 弹性（恢复系数），0~1；旧文档缺省 0.2 */
     restitution?: number
+    /**
+     * 基准半长（缩放前）。模型导入时按包围盒写入；
+     * 后端批量仿真没有模型文件，可以据此建同尺寸的盒状碰撞体。
+     */
+    halfExtents?: { x: number; y: number; z: number }
   }
 }
 

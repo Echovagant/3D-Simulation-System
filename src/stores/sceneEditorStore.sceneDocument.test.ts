@@ -49,6 +49,21 @@ describe('场景文档的保存与索引', () => {
     expect(index[0]).toMatchObject({ id, name: '测试场景', objectCount: 1 })
   })
 
+  it('模型的 halfExtents 写进场景文档，供后端无模型文件时建碰撞体', async () => {
+    const store = useSceneEditorStore()
+    store.addObject({
+      ...newObject('m1'),
+      type: 'model',
+      modelId: 'model-1',
+      halfExtents: { x: 0.5, y: 1, z: 0.25 },
+    })
+
+    const id = await store.saveScene('模型场景')
+    const doc = JSON.parse(localStorage.getItem(`scene-${id}`) as string)
+
+    expect(doc.objects[0].physics.halfExtents).toEqual({ x: 0.5, y: 1, z: 0.25 })
+  })
+
   it('存进文档的是 mesh 的当前真实位置，而不是 SceneObject.position', async () => {
     const store = useSceneEditorStore()
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial())

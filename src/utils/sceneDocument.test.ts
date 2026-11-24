@@ -24,6 +24,35 @@ const validDocument = {
   ],
 }
 
+describe('模型包围盒', () => {
+  it('模型的半长原样保留，供后端无模型文件时建碰撞体', () => {
+    const result = normalizeSceneDocument({
+      ...validDocument,
+      objects: [
+        {
+          ...validDocument.objects[0],
+          type: 'model',
+          modelId: 'model-1',
+          physics: {
+            type: 'dynamic',
+            shape: 'box',
+            mass: 1,
+            halfExtents: { x: 0.5, y: 1, z: 0.25 },
+          },
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.document.objects[0].physics?.halfExtents).toEqual({
+      x: 0.5,
+      y: 1,
+      z: 0.25,
+    })
+  })
+})
+
 describe('场景文档导入校验', () => {
   it('合法的导出文档能原样通过校验（JSON 往返）', () => {
     const parsed = parseSceneDocumentJson(JSON.stringify(validDocument))

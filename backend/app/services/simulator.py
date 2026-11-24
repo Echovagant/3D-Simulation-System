@@ -16,9 +16,12 @@
                                ``halfExtents = (size/2) * |scale|``
 球体                           动态/静态刚体 + ``ball(radius)``，
                                ``radius = (size/2) * 三轴 scale 均值``
-斜坡（ramp）                   动态/静态刚体 + ``convex_hull(楔形顶点 * scale)``，
+斜坡（ramp）                   动态/静态/运动学刚体 + ``convex_hull(楔形顶点 * scale)``，
                                顶点来自 ``src/data/wedgeGeometry.json``
-模型等类型                      **不支持**（后端没有模型文件）→ 跳过并标注原因
+模型（model）                  用场景文档里的 ``physics.halfExtents * scale`` 建盒状碰撞体；
+                               旧文档没有包围盒时跳过并标注原因
+运动学（kinematic）            按初始位姿停住、不受重力，但参与碰撞
+未知类型                       跳过并标注原因
 ============================  ==========================================
 
 ⚠️ **摩擦/弹性只在文档或全局覆盖里出现时才下发**。
@@ -72,7 +75,7 @@ PENETRATION_TOLERANCE = 0.01
 # trace 关闭时的采样间隔：每 10 步 + 最后一步
 SAMPLE_INTERVAL = 10
 
-SUPPORTED_TYPES = ("cube", "sphere", "ramp")
+SUPPORTED_TYPES = ("cube", "sphere", "ramp", "model")
 
 # 楔形基准顶点/索引：与前端 `src/data/wedgeGeometry.json` 同一份文件。
 # 前后端各写一份常量迟早会漂；这里直接读仓库里的共享数据。
@@ -92,7 +95,7 @@ DEFAULT_SIZE = 1.0
 
 SKIP_UNSUPPORTED_TYPE = "unsupported_type"
 SKIP_MISSING_POSITION = "missing_position"
-SKIP_KINEMATIC = "kinematic_unsupported"
+SKIP_MODEL_BOUNDS = "model_bounds_missing"
 
 
 class SimulationError(Exception):
@@ -422,19 +425,13 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
         )
 
     # 前端的 physics.type 三态：static（地面/墙/障碍）、dynamic（落体）、
-    # kinematic（运动学）。没写 physics 的 cube/sphere 按宽容约定继续当
-    # dynamic 跑（历史行为，测试依赖它）；kinematic 后端暂不支持，跳过并写明。
+    # kinematic（运动学）。没写 physics 的物体按宽容约定继续当 dynamic 跑（历史行为）。
     physics = raw.get("physics")
     physics_type = "dynamic"
     if isinstance(physics, Mapping):
         physics_type = str(physics.get("type", "dynamic"))
-    if physics_type == "kinematic":
-        return ObjectBinding(
-            uuid=uuid,
-            type=obj_type,
-            skipped=SKIP_KINEMATIC,
-            reason="运动学刚体后端暂不支持",
-        )
+    if physics_type not in ("static", "dynamic", "kinematic"):
+        physics_type = "dynamic"
 
     translation = _vector(position, (0.0, 0.0, 0.0))
     rotation = _vector(raw.get("rotation"), (0.0, 0.0, 0.0))
@@ -447,7 +444,32 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
         _unit_or_none(physics.get("restitution")) if isinstance(physics, Mapping) else None
     )
 
-    if obj_type == "cube":
+    if obj_type == "model":
+        # 后端没有模型文件：用编辑期写进文档的基准半长建盒状碰撞体。
+        # 旧文档没有 halfExtents 时无法还原尺寸，跳过并写明原因。
+        raw_half = physics.get("halfExtents") if isinstance(physics, Mapping) else None
+        if not isinstance(raw_half, Mapping):
+            return ObjectBinding(
+                uuid=uuid,
+                type=obj_type,
+                skipped=SKIP_MODEL_BOUNDS,
+                reason="模型缺少 halfExtents（包围盒），无法在没有模型文件时还原碰撞体",
+            )
+        half_extents = (
+            abs(_as_float(raw_half.get("x"), 0.5)) * sx,
+            abs(_as_float(raw_half.get("y"), 0.5)) * sy,
+            abs(_as_float(raw_half.get("z"), 0.5)) * sz,
+        )
+        builder = _collider_builder(
+            "cube",
+            params,
+            half_extents,
+            0.0,
+            friction=obj_friction,
+            restitution=obj_restitution,
+        )
+        half_height = half_extents[1]
+    elif obj_type == "cube":
         half_extents = (size / 2 * sx, size / 2 * sy, size / 2 * sz)
         builder = _collider_builder(
             "cube",
@@ -498,6 +520,13 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
             rp.RigidBody.fixed(translation=translation),
             colliders=[builder],
         )
+    elif physics_type == "kinematic":
+        # 运动学刚体：不受重力/冲量，按初始位姿停住，但会与动态物体碰撞。
+        # 批量仿真没有「逐帧改位姿」的脚本输入，因此它等价于一个可被移动的静态障碍。
+        handle = world.add_body(
+            rp.RigidBody.kinematic_position_based(translation=translation),
+            colliders=[builder],
+        )
     else:
         handle = world.add_body(
             rp.RigidBody.dynamic(
@@ -522,7 +551,8 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
         collider=collider,
         half_height=half_height,
         initial_y=translation[1],
-        is_static=physics_type == "static",
+        # static / kinematic 都不吃抖动与「等待静止」判定
+        is_static=physics_type != "dynamic",
     )
 
 

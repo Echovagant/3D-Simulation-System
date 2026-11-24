@@ -1477,6 +1477,13 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
         mass,
         friction,
         restitution,
+        // 基准半长（除掉当前缩放）：写进场景文档，后端批量仿真没有模型文件时
+        // 也能按同一尺寸建盒状碰撞体，而不是整条跳过。
+        halfExtents: {
+          x: halfExtents.x / baseScale.x,
+          y: halfExtents.y / baseScale.y,
+          z: halfExtents.z / baseScale.z,
+        },
         position: {
           x: model.position.x,
           y: model.position.y,

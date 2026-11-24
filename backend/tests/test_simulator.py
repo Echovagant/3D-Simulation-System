@@ -146,19 +146,59 @@ def test_static_ground_supports_falling_ball():
     assert run["metrics"]["maxPenetration"] < 0.1
 
 
-def test_kinematic_is_skipped_with_reason():
-    """运动学刚体后端暂不支持：跳过并写明原因，不能悄悄当 dynamic 跑。"""
+def test_kinematic_is_supported_as_stationary_obstacle():
+    """运动学刚体：按初始位姿停住，不受重力，但参与碰撞。"""
     scene = _scene(_obj(physics={"type": "kinematic", "shape": "box", "mass": 0}))
     sim = simulator.build_world(scene, simulator.SimulationParams())
 
     assert len(sim.objects) == 1
-    assert sim.objects[0].skipped == simulator.SKIP_KINEMATIC
-    assert sim.simulated == []
+    assert sim.objects[0].skipped is None
+    assert sim.objects[0].body.is_kinematic
+    assert len(sim.simulated) == 1
+
+    run = simulator.run_once(scene, simulator.SimulationParams(steps=120))
+    assert run["objects"][0]["finalPosition"]["y"] == pytest.approx(2.0, abs=0.01)
+
+
+def test_model_is_supported_when_document_has_half_extents():
+    """模型没有文件也能参与批量仿真：用文档里的 halfExtents 建盒状碰撞体。"""
+    model = _obj(
+        uuid="m1",
+        obj_type="model",
+        y=1.0,
+        physics={
+            "type": "dynamic",
+            "shape": "box",
+            "mass": 1,
+            "halfExtents": {"x": 0.5, "y": 1.0, "z": 0.25},
+        },
+    )
+    sim = simulator.build_world(_scene(model), simulator.SimulationParams())
+
+    assert sim.objects[0].skipped is None
+    assert sim.objects[0].body.is_dynamic
+    assert sim.objects[0].collider is not None
+
+    run = simulator.run_once(_scene(model), simulator.SimulationParams(steps=120))
+    entry = run["objects"][0]
+    assert "skipped" not in entry
+    assert entry["finalPosition"]["y"] > 0.0
+
+
+def test_model_without_half_extents_is_skipped_with_reason():
+    """旧文档里的模型没有包围盒：无法还原碰撞体，跳过并写明原因。"""
+    scene = _scene(_obj(uuid="m1", obj_type="model"))
+    run = simulator.run_once(scene, simulator.SimulationParams())
+
+    entry = run["objects"][0]
+    assert entry["skipped"] == simulator.SKIP_MODEL_BOUNDS
+    assert entry["reason"]
+    assert "finalPosition" not in entry
 
 
 def test_unsupported_type_is_skipped_with_reason():
-    """模型等类型后端没有碰撞体：跳过，但要在结果里写明原因。"""
-    scene = _scene(_obj(uuid="m1", obj_type="model"))
+    """未知类型没有碰撞体：跳过，但要在结果里写明原因。"""
+    scene = _scene(_obj(uuid="x1", obj_type="banana"))
     run = simulator.run_once(scene, simulator.SimulationParams())
 
     entry = run["objects"][0]

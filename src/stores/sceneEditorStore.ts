@@ -707,6 +707,15 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
               obj.physics.restitution,
               DEFAULT_OBJECT_RESTITUTION,
             ),
+            ...(obj.physics.halfExtents
+              ? {
+                  halfExtents: {
+                    x: obj.physics.halfExtents.x,
+                    y: obj.physics.halfExtents.y,
+                    z: obj.physics.halfExtents.z,
+                  },
+                }
+              : {}),
           }
         : undefined,
     }
@@ -1225,6 +1234,8 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       friction?: number
       /** 弹性（恢复系数）0~1；缺省 0.2 */
       restitution?: number
+      /** 基准半长（缩放前）；模型导入时按包围盒写入 */
+      halfExtents?: { x: number; y: number; z: number }
       threeObject?: THREE.Object3D
       modelId?: string
       /** 逻辑分组 id；缺省表示未分组 */
@@ -1270,6 +1281,15 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
         objectData.restitution,
         DEFAULT_OBJECT_RESTITUTION,
       ),
+      ...(objectData.halfExtents
+        ? {
+            halfExtents: {
+              x: Math.abs(objectData.halfExtents.x),
+              y: Math.abs(objectData.halfExtents.y),
+              z: Math.abs(objectData.halfExtents.z),
+            },
+          }
+        : {}),
     }
 
     // 记录创建时的初始变换：这是「重置模拟」的复位基准。
