@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls'
+import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js'
 import { ref, watch, type Ref, onUnmounted } from 'vue'
 import {
   DEFAULT_OBJECT_FRICTION,
@@ -143,6 +144,63 @@ const sharedGeometries: Record<'cube' | 'sphere' | 'ramp', THREE.BufferGeometry>
   sphere: new THREE.SphereGeometry(0.5, 32, 32),
   // 楔形顶点/索引来自 primitiveFactory 的同一份数据：编辑器、渲染页、物理 trimesh 三处共用
   ramp: createWedgeGeometry(),
+}
+
+/**
+ * 从模型几何提取凸包顶点（模型局部、缩放前）。
+ *
+ * 后端批量仿真没有模型文件；把凸包顶点写进场景文档后，
+ * 实验室/渲染页/后端都能用同一个凸包碰撞，而不是盒状近似。
+ * 顶点采样有上限，避免高模在导入时卡住界面。
+ */
+const buildModelConvexPoints = (model: THREE.Object3D): number[] | null => {
+  const MAX_SAMPLE = 1500
+  const MAX_POINTS = 256
+  try {
+    model.updateMatrixWorld(true)
+    const inverse = new THREE.Matrix4().copy(model.matrixWorld).invert()
+    const points: THREE.Vector3[] = []
+    model.traverse((child) => {
+      const mesh = child as THREE.Mesh
+      if (!mesh.isMesh || !mesh.geometry) return
+      const attr = mesh.geometry.getAttribute('position')
+      if (!attr) return
+      const step = Math.max(1, Math.floor(attr.count / MAX_SAMPLE))
+      for (let i = 0; i < attr.count; i += step) {
+        const vertex = new THREE.Vector3().fromBufferAttribute(
+          attr as THREE.BufferAttribute,
+          i,
+        )
+        vertex.applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse)
+        points.push(vertex)
+      }
+    })
+    if (points.length < 4) return null
+
+    const hull = new ConvexGeometry(points)
+    const positions = hull.getAttribute('position')
+    const result: number[] = []
+    const seen = new Set<string>()
+    for (let i = 0; i < positions.count; i++) {
+      const x = positions.getX(i)
+      const y = positions.getY(i)
+      const z = positions.getZ(i)
+      const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(
+        Number(x.toFixed(4)),
+        Number(y.toFixed(4)),
+        Number(z.toFixed(4)),
+      )
+      if (result.length >= MAX_POINTS * 3) break
+    }
+    hull.dispose()
+    return result.length >= 12 ? result : null
+  } catch {
+    // 凸包失败不阻断导入：退回包围盒即可
+    return null
+  }
 }
 
 export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) {
@@ -1465,6 +1523,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
         restitution,
       })
 
+      // 凸包顶点（基准坐标）：写进场景文档，实验室/渲染页/后端共用同一个碰撞形状
+      const convexPoints = buildModelConvexPoints(model)
+
       // 添加到场景和store
       scene.add(model)
       store.addObject({
@@ -1484,6 +1545,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
           y: halfExtents.y / baseScale.y,
           z: halfExtents.z / baseScale.z,
         },
+        ...(convexPoints ? { convexPoints } : {}),
         position: {
           x: model.position.x,
           y: model.position.y,

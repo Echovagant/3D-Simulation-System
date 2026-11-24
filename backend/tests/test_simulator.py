@@ -185,6 +185,31 @@ def test_model_is_supported_when_document_has_half_extents():
     assert entry["finalPosition"]["y"] > 0.0
 
 
+def test_model_uses_convex_points_when_present():
+    """有凸包顶点时优先用凸包，不再依赖 halfExtents 盒状近似。"""
+    model = _obj(
+        uuid="m1",
+        obj_type="model",
+        y=1.0,
+        physics={
+            "type": "dynamic",
+            "shape": "convex",
+            "mass": 2,
+            "convexPoints": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+        },
+    )
+    sim = simulator.build_world(_scene(model), simulator.SimulationParams())
+
+    assert sim.objects[0].skipped is None
+    assert sim.objects[0].collider is not None
+
+    run = simulator.run_once(_scene(model), simulator.SimulationParams(steps=90))
+    entry = run["objects"][0]
+    assert "skipped" not in entry
+    # 四面体底面落在 y=0，原点在底面，最终高度应在 0 附近而不是掉穿
+    assert entry["finalPosition"]["y"] > -0.05
+
+
 def test_model_without_half_extents_is_skipped_with_reason():
     """旧文档里的模型没有包围盒：无法还原碰撞体，跳过并写明原因。"""
     scene = _scene(_obj(uuid="m1", obj_type="model"))

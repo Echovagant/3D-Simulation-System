@@ -1498,7 +1498,7 @@ const loadPreset = async (presetId: string) => {
 /**
  * 把场景文档里的模型物体放进实验室场景。
  *
- * 模型用包围盒近似成盒状碰撞体，这样它也会落下、也会撞到别的东西。
+ * 场景文档带凸包顶点时用凸包碰撞；旧文档没有凸包才退回包围盒。
  */
 const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => {
   if (!objData.modelId) return false
@@ -1513,12 +1513,16 @@ const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => 
 
   const box = new THREE.Box3().setFromObject(model)
   const size = box.getSize(new THREE.Vector3())
+  const convexPoints = objData.physics?.convexPoints
+  const useConvex = Array.isArray(convexPoints) && convexPoints.length >= 12
   model.userData = {
     isPhysicsObject: true,
     physics: {
       type: objData.physics?.type ?? 'dynamic',
-      shape: 'box',
-      halfExtents: { x: size.x * 0.5, y: size.y * 0.5, z: size.z * 0.5 },
+      shape: useConvex ? 'convex' : 'box',
+      ...(useConvex
+        ? { convexPoints }
+        : { halfExtents: { x: size.x * 0.5, y: size.y * 0.5, z: size.z * 0.5 } }),
       mass: objData.physics?.mass ?? 1,
       friction: objData.physics?.friction ?? 0.5,
       restitution: objData.physics?.restitution ?? 0.2,
@@ -1526,6 +1530,8 @@ const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => 
   }
 
   scene.add(model)
+  // 模型是异步加载完才进场景的：不在这里推进版本号，HUD 的物体数量会停在旧值
+  sceneRevision.value += 1
   return true
 }
 

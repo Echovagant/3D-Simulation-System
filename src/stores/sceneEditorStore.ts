@@ -716,6 +716,9 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
                   },
                 }
               : {}),
+            ...(obj.physics.convexPoints && obj.physics.convexPoints.length >= 12
+              ? { convexPoints: [...obj.physics.convexPoints] }
+              : {}),
           }
         : undefined,
     }
@@ -1236,6 +1239,8 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       restitution?: number
       /** 基准半长（缩放前）；模型导入时按包围盒写入 */
       halfExtents?: { x: number; y: number; z: number }
+      /** 模型凸包顶点（基准坐标，扁平 xyz） */
+      convexPoints?: number[]
       threeObject?: THREE.Object3D
       modelId?: string
       /** 逻辑分组 id；缺省表示未分组 */
@@ -1289,6 +1294,9 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
               z: Math.abs(objectData.halfExtents.z),
             },
           }
+        : {}),
+      ...(objectData.convexPoints && objectData.convexPoints.length >= 12
+        ? { convexPoints: objectData.convexPoints }
         : {}),
     }
 

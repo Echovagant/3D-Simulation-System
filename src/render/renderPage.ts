@@ -232,6 +232,12 @@ export interface RenderObjectSpec {
   rotation: Vec3
   scale: Vec3
   bodyType: 'dynamic' | 'fixed' | 'kinematic'
+  /** 显式质量（动态体）；缺省 1，与编辑器/实验室一致 */
+  mass?: number
+  friction?: number
+  restitution?: number
+  /** 模型凸包顶点（基准坐标，扁平 xyz）；有它就不用盒状近似 */
+  convexPoints?: number[]
   /** 场景文档里显式指定的颜色（十六进制）；没有时按调色板轮换 */
   color?: number
 }
@@ -271,6 +277,13 @@ export const normalizeRenderScene = (raw: unknown): RenderObjectSpec[] => {
     const bodyType: RenderObjectSpec['bodyType'] =
       rawType === 'static' ? 'fixed' : rawType === 'kinematic' ? 'kinematic' : 'dynamic'
     const color = isFiniteNumber(obj.color) ? obj.color : undefined
+    const mass =
+      isFiniteNumber(physics.mass) && physics.mass > 0 ? physics.mass : undefined
+    const friction = isFiniteNumber(physics.friction) ? physics.friction : 0.5
+    const restitution = isFiniteNumber(physics.restitution) ? physics.restitution : 0.2
+    const convexPoints = Array.isArray(physics.convexPoints)
+      ? physics.convexPoints.filter((value): value is number => isFiniteNumber(value))
+      : undefined
 
     if (isModel) {
       if (typeof obj.modelId !== 'string') continue
@@ -289,6 +302,10 @@ export const normalizeRenderScene = (raw: unknown): RenderObjectSpec[] => {
           z: isFiniteNumber(scale.z) ? scale.z : 1,
         },
         bodyType,
+        mass,
+        friction,
+        restitution,
+        ...(convexPoints && convexPoints.length >= 12 ? { convexPoints } : {}),
         ...(color !== undefined ? { color } : {}),
       })
       continue
@@ -307,6 +324,9 @@ export const normalizeRenderScene = (raw: unknown): RenderObjectSpec[] => {
         z: isFiniteNumber(scale.z) ? scale.z : 1,
       },
       bodyType,
+      mass,
+      friction,
+      restitution,
       ...(color !== undefined ? { color } : {}),
     })
   }
@@ -400,6 +420,9 @@ export const createRenderController = (options: RenderControllerOptions): Render
     rotation?: Vec3
     scale: Vec3
     bodyType: RenderObjectSpec['bodyType']
+    mass?: number
+    friction?: number
+    restitution?: number
     color?: number
   }): RenderItem => {
     // 几何体基准尺寸与场景编辑器一致：
@@ -444,8 +467,9 @@ export const createRenderController = (options: RenderControllerOptions): Render
     const sx = Math.abs(spec.scale.x) || 1
     const sy = Math.abs(spec.scale.y) || 1
     const sz = Math.abs(spec.scale.z) || 1
+    let colliderDesc: RapierModule.ColliderDesc
     if (spec.kind === 'cube') {
-      world.createCollider(rapier.ColliderDesc.cuboid(0.5 * sx, 0.5 * sy, 0.5 * sz), body)
+      colliderDesc = rapier.ColliderDesc.cuboid(0.5 * sx, 0.5 * sy, 0.5 * sz)
     } else if (spec.kind === 'ramp') {
       // 楔形是凸体：用凸包精确贴合斜面，动态斜坡也不会像 trimesh 那样穿透。
       // 基准顶点逐轴乘缩放，与编辑器/实验室同一份 WEDGE 数据。
@@ -455,15 +479,20 @@ export const createRenderController = (options: RenderControllerOptions): Render
         scaled[i + 1] = WEDGE_VERTICES[i + 1] * sy
         scaled[i + 2] = WEDGE_VERTICES[i + 2] * sz
       }
-      const hull = rapier.ColliderDesc.convexHull(scaled)
-      world.createCollider(
-        hull ?? rapier.ColliderDesc.trimesh(scaled, new Uint32Array(WEDGE_INDICES)),
-        body,
-      )
+      colliderDesc =
+        rapier.ColliderDesc.convexHull(scaled) ??
+        rapier.ColliderDesc.trimesh(scaled, new Uint32Array(WEDGE_INDICES))
     } else {
       // Rapier 没有椭球碰撞体：球体的非等比缩放用三轴均值近似半径
-      world.createCollider(rapier.ColliderDesc.ball(0.5 * ((sx + sy + sz) / 3)), body)
+      colliderDesc = rapier.ColliderDesc.ball(0.5 * ((sx + sy + sz) / 3))
     }
+
+    colliderDesc.setFriction(spec.friction ?? 0.5)
+    colliderDesc.setRestitution(spec.restitution ?? 0.2)
+    if (spec.bodyType === 'dynamic' && spec.mass) {
+      colliderDesc.setMass(spec.mass)
+    }
+    world.createCollider(colliderDesc, body)
 
     scene.add(mesh)
     const item: RenderItem = { mesh, body }
@@ -495,7 +524,27 @@ export const createRenderController = (options: RenderControllerOptions): Render
           : rapier.RigidBodyDesc.dynamic()
     desc.setTranslation(spec.position.x, spec.position.y, spec.position.z)
     const body = world.createRigidBody(desc)
-    world.createCollider(rapier.ColliderDesc.cuboid(half.x, half.y, half.z), body)
+    let colliderDesc: RapierModule.ColliderDesc | null = null
+    if (spec.convexPoints && spec.convexPoints.length >= 12) {
+      const points = new Float32Array(spec.convexPoints.length)
+      const sx = Math.abs(spec.scale.x) || 1
+      const sy = Math.abs(spec.scale.y) || 1
+      const sz = Math.abs(spec.scale.z) || 1
+      for (let i = 0; i < spec.convexPoints.length; i += 3) {
+        points[i] = spec.convexPoints[i] * sx
+        points[i + 1] = spec.convexPoints[i + 1] * sy
+        points[i + 2] = spec.convexPoints[i + 2] * sz
+      }
+      colliderDesc = rapier.ColliderDesc.convexHull(points)
+    }
+    colliderDesc =
+      colliderDesc ?? rapier.ColliderDesc.cuboid(half.x, half.y, half.z)
+    colliderDesc.setFriction(spec.friction ?? 0.5)
+    colliderDesc.setRestitution(spec.restitution ?? 0.2)
+    if (spec.bodyType === 'dynamic' && spec.mass) {
+      colliderDesc.setMass(spec.mass)
+    }
+    world.createCollider(colliderDesc, body)
     modelScene.traverse((child) => {
       const mesh = child as THREE.Mesh
       if (mesh.isMesh) mesh.castShadow = true

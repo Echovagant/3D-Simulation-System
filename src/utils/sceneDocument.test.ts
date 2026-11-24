@@ -51,6 +51,45 @@ describe('模型包围盒', () => {
       z: 0.25,
     })
   })
+
+  it('模型的凸包顶点原样保留，非法/过短的数组丢弃', () => {
+    const ok = normalizeSceneDocument({
+      ...validDocument,
+      objects: [
+        {
+          ...validDocument.objects[0],
+          type: 'model',
+          modelId: 'model-1',
+          physics: {
+            type: 'dynamic',
+            shape: 'mesh',
+            mass: 1,
+            convexPoints: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+          },
+        },
+      ],
+    })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.document.objects[0].physics?.convexPoints).toEqual([
+        0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+      ])
+    }
+
+    const bad = normalizeSceneDocument({
+      ...validDocument,
+      objects: [
+        {
+          ...validDocument.objects[0],
+          type: 'model',
+          modelId: 'model-1',
+          physics: { type: 'dynamic', shape: 'mesh', mass: 1, convexPoints: [0, 0] },
+        },
+      ],
+    })
+    expect(bad.ok).toBe(true)
+    if (bad.ok) expect(bad.document.objects[0].physics?.convexPoints).toBeUndefined()
+  })
 })
 
 describe('场景文档导入校验', () => {

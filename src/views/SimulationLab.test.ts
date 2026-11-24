@@ -705,6 +705,45 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
     expect(wrapper.find('.error-overlay').exists()).toBe(false)
   })
 
+  it('交接场景里的模型会加载进实验室并计入物体数量', async () => {
+    const model = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial())
+    setActivePinia(createPinia())
+    const loadModelById = vi.spyOn(useModelStore(), 'loadModelById').mockResolvedValue(model)
+    seedHandoff({
+      ...handoffDocument,
+      objects: [
+        {
+          uuid: 'm1',
+          type: 'model',
+          modelId: 'builtin-mech',
+          name: '机甲',
+          position: { x: 0, y: 2, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          visible: true,
+          physics: {
+            type: 'dynamic',
+            shape: 'mesh',
+            mass: 2,
+            friction: 0.5,
+            restitution: 0.2,
+            halfExtents: { x: 0.5, y: 0.5, z: 0.5 },
+            // 四面体凸包：长度 12、3 的倍数，能通过文档规范化
+            convexPoints: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+          },
+        },
+      ],
+    })
+
+    const wrapper = mount(SimulationLab)
+    wrappers.push(wrapper)
+    await waitUntil(() => readObjectCount(wrapper) === 1)
+
+    expect(loadModelById).toHaveBeenCalledWith('builtin-mech')
+    expect(wrapper.find('.message-toast').text()).toContain('1 个物体')
+    expect(wrapper.find('.error-overlay').exists()).toBe(false)
+  })
+
   it('交接数据不是合法 JSON 时给出提示，key 保留', async () => {
     sessionStorage.setItem('lab-handoff-scene', '{ 坏数据')
 

@@ -27,6 +27,8 @@ interface PhysicsData {
   angularDamping?: number
   collisionLayer?: number
   halfExtents?: { x: number; y: number; z: number }
+  /** 模型凸包顶点（基准坐标，扁平 xyz）；用于跨层一致的非盒状碰撞 */
+  convexPoints?: number[]
   radius?: number
   height?: number
   // 自定义物理系统属性
@@ -116,6 +118,11 @@ export interface SceneDocumentObject {
      * 后端批量仿真没有模型文件，可以据此建同尺寸的盒状碰撞体。
      */
     halfExtents?: { x: number; y: number; z: number }
+    /**
+     * 模型凸包顶点（基准坐标，扁平 xyz，长度是 3 的倍数）。
+     * 有它时实验室/渲染页/后端都用凸包碰撞，而不是盒状近似。
+     */
+    convexPoints?: number[]
   }
 }
 

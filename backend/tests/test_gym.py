@@ -5,7 +5,6 @@ terminated / truncated / 409 的状态机。物理正确性归 simulator 的测�
 """
 
 import json
-import math
 
 import pytest
 from fastapi.testclient import TestClient
@@ -281,16 +280,19 @@ def test_force_limit_is_vector_norm(gym: TestClient):
     assert response.json()["error"]["code"] == "gym_force_out_of_range"
 
 
-def test_force_limit_scales_with_body_geometry(gym: TestClient):
-    """后端不接声明质量（parity bug 已立项另修），运行时质量 = 几何体积。
-
-    sphere scale 2 → 半径 1 → 体积 ×8 → 上限 ×8。
-    """
+def test_force_limit_scales_with_declared_mass(gym: TestClient):
+    """质量按声明的 physics.mass 下发：mass 8 → 力上限是 mass 1 的 8 倍。"""
     small = _create(gym)
     big_scene = {
         **SCENE,
         "id": "g-big",
-        "objects": [{**SCENE["objects"][0], "scale": {"x": 2, "y": 2, "z": 2}}],
+        "objects": [
+            {
+                **SCENE["objects"][0],
+                "scale": {"x": 2, "y": 2, "z": 2},
+                "physics": {"type": "dynamic", "mass": 8},
+            }
+        ],
     }
     big = _create(gym, scene=big_scene)
     assert big["forceLimit"] == pytest.approx(small["forceLimit"] * 8, rel=1e-6)
@@ -310,15 +312,10 @@ def test_force_limit_scales_with_body_geometry(gym: TestClient):
     )
 
 
-def test_force_limit_equals_max_accel_times_runtime_mass(gym: TestClient):
-    """钉住公式与当前真实质量源。
-
-    sphere scale 1 → 半径 0.5 → 体积 4/3·π·0.5³。
-    ⚠️ parity bug 修好后此测试会红——那是预期的绊线，届时按声明质量改期望值。
-    """
-    expected = 30.0 * (4.0 / 3.0) * math.pi * 0.5**3
-    # rel=1e-6 而非 1e-9：rapier 的 mass 是 f32（实测相对误差 2.78e-8），
-    # 与本文件的几何缩放测试同口径；仍精确钉住「30 × 运行时体积」
+def test_force_limit_equals_max_accel_times_declared_mass(gym: TestClient):
+    """钉住公式与当前质量源：场景声明 mass=1 → 力上限 = 30 × 1。"""
+    expected = 30.0 * SCENE["objects"][0]["physics"]["mass"]
+    # rel=1e-6 而非 1e-9：rapier 的 mass 是 f32（实测相对误差 2.78e-8）
     assert _create(gym)["forceLimit"] == pytest.approx(expected, rel=1e-6)
 
 

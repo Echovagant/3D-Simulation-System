@@ -344,6 +344,32 @@ def test_empty_scene_is_rejected(client: TestClient, fake_env: Path, fake_record
     assert response.json()["error"]["code"] == "render_scene_invalid"
 
 
+def test_model_only_scene_is_accepted(
+    client: TestClient, fake_env: Path, fake_recorder: FakeRecorder
+):
+    """内置模型也能渲染：入口页用 GLTFLoader 加载，白名单不能把它挡在外面。"""
+    scene = {
+        "id": "s",
+        "objects": [
+            {
+                "uuid": "m1",
+                "type": "model",
+                "modelId": "char-001",
+                "name": "机甲",
+                "position": {"x": 0, "y": 1, "z": 0},
+                "rotation": {"x": 0, "y": 0, "z": 0},
+                "scale": {"x": 1, "y": 1, "z": 1},
+                "visible": True,
+            }
+        ],
+    }
+
+    body = _submit(client, scene=scene)
+
+    assert body["jobId"]
+    assert len(fake_recorder.calls) == 1
+
+
 def test_ramp_only_scene_is_accepted(
     client: TestClient, fake_env: Path, fake_recorder: FakeRecorder
 ):
@@ -378,7 +404,7 @@ def test_scene_without_renderable_objects_is_rejected(
         "objects": [
             {
                 "uuid": "o1",
-                "type": "model",
+                "type": "banana",
                 "name": "模型",
                 "position": {"x": 0, "y": 0, "z": 0},
                 "rotation": {"x": 0, "y": 0, "z": 0},

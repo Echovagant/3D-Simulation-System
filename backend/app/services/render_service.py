@@ -51,9 +51,9 @@ RENDER_FAILED = "render_failed"
 NOT_READY = "render_not_ready"
 NOT_FOUND = "render_not_found"
 
-# 可渲染的物体类型。渲染页（src/render/renderPage.ts）支持 cube / sphere / ramp，
-# 后端白名单必须与它一致；ramp 是楔形，渲染页用同一份楔形几何与凸包碰撞。
-RENDERABLE_TYPES = ("cube", "sphere", "ramp")
+# 可渲染的物体类型。渲染页（src/render/renderPage.ts + render/main.ts）支持
+# cube / sphere / ramp / model；model 由入口页用 GLTFLoader 加载内置模型库。
+RENDERABLE_TYPES = ("cube", "sphere", "ramp", "model")
 
 # 列表一次最多回多少条
 JOB_LIST_LIMIT = 50
@@ -226,7 +226,7 @@ def validate_scene(scene: Mapping[str, Any]) -> None:
             code=SCENE_INVALID,
             message=(
                 "场景里没有可渲染的物体 —— "
-                f"渲染页只认 {'/'.join(RENDERABLE_TYPES)} 这两种类型的物体。"
+                f"渲染页只认 {'/'.join(RENDERABLE_TYPES)} 这些类型的物体。"
             ),
         )
 

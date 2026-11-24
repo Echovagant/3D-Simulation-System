@@ -128,6 +128,11 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
                 : 0.5,
             }
           : undefined
+        const convexPoints = Array.isArray(raw.physics.convexPoints)
+          ? raw.physics.convexPoints
+              .filter((value): value is number => isFiniteNumber(value))
+              .slice(0, 3 * 512)
+          : []
         physics = {
           type: physicsType as NonNullable<SceneDocumentObject['physics']>['type'],
           shape: shape as NonNullable<SceneDocumentObject['physics']>['shape'],
@@ -135,6 +140,9 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
           friction: readUnitInterval(raw.physics.friction, 0.5),
           restitution: readUnitInterval(raw.physics.restitution, 0.2),
           ...(halfExtents ? { halfExtents } : {}),
+          ...(convexPoints.length >= 12 && convexPoints.length % 3 === 0
+            ? { convexPoints }
+            : {}),
         }
       }
     }

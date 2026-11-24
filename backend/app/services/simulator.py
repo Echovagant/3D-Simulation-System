@@ -313,11 +313,12 @@ def _collider_builder(
     points: list[tuple[float, float, float]] | None = None,
     friction: float | None = None,
     restitution: float | None = None,
+    mass: float | None = None,
 ) -> Any:
     """建碰撞体。逐物体参数先下发，全局覆盖优先（与前端一致）。"""
     if shape == "cube":
         builder = rp.Collider.cuboid(*half_extents)
-    elif shape == "ramp":
+    elif shape in ("ramp", "convex"):
         try:
             builder = rp.Collider.convex_hull(points or [])
         except Exception:
@@ -334,6 +335,9 @@ def _collider_builder(
         builder = builder.friction(params.friction)
     if params.restitution is not None:
         builder = builder.restitution(params.restitution)
+    # 显式质量：与前端一样直接写 mass，避免用密度反推在模型/楔形上算错
+    if mass is not None and mass > 0:
+        builder = builder.mass(mass)
     return builder
 
 
@@ -443,32 +447,77 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
     obj_restitution = (
         _unit_or_none(physics.get("restitution")) if isinstance(physics, Mapping) else None
     )
+    # 只有文档显式写了 mass 才覆盖 Rapier 的默认密度：
+    # 旧文档/演武场智能体没写 mass 时，仍按形状体积得到质量（历史行为）。
+    raw_mass = physics.get("mass") if isinstance(physics, Mapping) else None
+    obj_mass = (
+        float(raw_mass)
+        if isinstance(raw_mass, (int, float))
+        and not isinstance(raw_mass, bool)
+        and math.isfinite(raw_mass)
+        and raw_mass > 0
+        else None
+    )
+    body_mass = obj_mass if physics_type == "dynamic" else None
 
     if obj_type == "model":
-        # 后端没有模型文件：用编辑期写进文档的基准半长建盒状碰撞体。
-        # 旧文档没有 halfExtents 时无法还原尺寸，跳过并写明原因。
+        # 后端没有模型文件：优先用编辑期烘焙的凸包顶点；
+        # 旧文档没有凸包时退回 halfExtents 盒状碰撞体；两者都没有才跳过。
         raw_half = physics.get("halfExtents") if isinstance(physics, Mapping) else None
-        if not isinstance(raw_half, Mapping):
+        raw_points = physics.get("convexPoints") if isinstance(physics, Mapping) else None
+        half_extents = None
+        if isinstance(raw_half, Mapping):
+            half_extents = (
+                abs(_as_float(raw_half.get("x"), 0.5)) * sx,
+                abs(_as_float(raw_half.get("y"), 0.5)) * sy,
+                abs(_as_float(raw_half.get("z"), 0.5)) * sz,
+            )
+
+        points = None
+        if isinstance(raw_points, list) and len(raw_points) >= 12 and len(raw_points) % 3 == 0:
+            try:
+                points = [
+                    (
+                        float(raw_points[i]) * size * sx,
+                        float(raw_points[i + 1]) * size * sy,
+                        float(raw_points[i + 2]) * size * sz,
+                    )
+                    for i in range(0, len(raw_points), 3)
+                ]
+            except (TypeError, ValueError):
+                points = None
+
+        if points:
+            fallback_half = half_extents or (1.0, 1.0, 1.0)
+            builder = _collider_builder(
+                "convex",
+                params,
+                fallback_half,
+                0.0,
+                points=points,
+                friction=obj_friction,
+                restitution=obj_restitution,
+                mass=body_mass,
+            )
+            half_height = max(abs(point[1]) for point in points)
+        elif half_extents:
+            builder = _collider_builder(
+                "cube",
+                params,
+                half_extents,
+                0.0,
+                friction=obj_friction,
+                restitution=obj_restitution,
+                mass=body_mass,
+            )
+            half_height = half_extents[1]
+        else:
             return ObjectBinding(
                 uuid=uuid,
                 type=obj_type,
                 skipped=SKIP_MODEL_BOUNDS,
-                reason="模型缺少 halfExtents（包围盒），无法在没有模型文件时还原碰撞体",
+                reason="模型缺少 convexPoints/halfExtents，无法在没有模型文件时还原碰撞体",
             )
-        half_extents = (
-            abs(_as_float(raw_half.get("x"), 0.5)) * sx,
-            abs(_as_float(raw_half.get("y"), 0.5)) * sy,
-            abs(_as_float(raw_half.get("z"), 0.5)) * sz,
-        )
-        builder = _collider_builder(
-            "cube",
-            params,
-            half_extents,
-            0.0,
-            friction=obj_friction,
-            restitution=obj_restitution,
-        )
-        half_height = half_extents[1]
     elif obj_type == "cube":
         half_extents = (size / 2 * sx, size / 2 * sy, size / 2 * sz)
         builder = _collider_builder(
@@ -478,6 +527,7 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
             0.0,
             friction=obj_friction,
             restitution=obj_restitution,
+            mass=body_mass,
         )
         half_height = half_extents[1]
     elif obj_type == "ramp":
@@ -499,6 +549,7 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
             points=points,
             friction=obj_friction,
             restitution=obj_restitution,
+            mass=body_mass,
         )
         half_height = half_extents[1]
     else:
@@ -510,6 +561,7 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
             radius,
             friction=obj_friction,
             restitution=obj_restitution,
+            mass=body_mass,
         )
         half_height = radius
 

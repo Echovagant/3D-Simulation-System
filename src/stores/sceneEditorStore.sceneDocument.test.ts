@@ -56,12 +56,16 @@ describe('场景文档的保存与索引', () => {
       type: 'model',
       modelId: 'model-1',
       halfExtents: { x: 0.5, y: 1, z: 0.25 },
+      convexPoints: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
     })
 
     const id = await store.saveScene('模型场景')
     const doc = JSON.parse(localStorage.getItem(`scene-${id}`) as string)
 
     expect(doc.objects[0].physics.halfExtents).toEqual({ x: 0.5, y: 1, z: 0.25 })
+    expect(doc.objects[0].physics.convexPoints).toEqual([
+      0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+    ])
   })
 
   it('存进文档的是 mesh 的当前真实位置，而不是 SceneObject.position', async () => {

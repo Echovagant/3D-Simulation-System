@@ -378,13 +378,14 @@ export function usePhysics(): PhysicsInstance {
     let rigidBodyDesc: RapierModule.RigidBodyDesc
     if (isStatic) {
       rigidBodyDesc = engine.RigidBodyDesc.fixed()
+    } else if (physicsData.type === 'kinematic') {
+      rigidBodyDesc = engine.RigidBodyDesc.kinematicPositionBased()
     } else {
       rigidBodyDesc = engine.RigidBodyDesc.dynamic()
-      if (physicsData.mass) {
-        const volume = calculateVolume(physicsData.shape, object.scale)
-        if (volume) {
-          shape.setDensity(physicsData.mass / volume)
-        }
+      // 质量直接写到碰撞体：用密度反推会在「模型/楔形」这类基准形状与实际
+      // 包围盒不一致的物体上算错。显式质量才是跨层唯一口径。
+      if (typeof physicsData.mass === 'number' && physicsData.mass > 0) {
+        shape.setMass(physicsData.mass)
       }
     }
 
