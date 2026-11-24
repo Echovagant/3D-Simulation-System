@@ -403,7 +403,7 @@ describe('仿真实验室 —— 实验配置的存取', () => {
 })
 
 describe('仿真实验室 —— 从场景编辑器加载场景', () => {
-  it('场景加载失败时给出失败提示，并把错误上报而不是抛出去', async () => {
+  it('单个模型加载失败时跳过它并说明，不拖垮整场', async () => {
     seedSavedScene('sc-1', '坏场景', [
       {
         uuid: 'o1',
@@ -411,6 +411,15 @@ describe('仿真实验室 —— 从场景编辑器加载场景', () => {
         modelId: 'model-missing',
         name: '坏模型',
         position: { x: 0, y: 1, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        visible: true,
+      },
+      {
+        uuid: 'o2',
+        type: 'cube',
+        name: '好立方体',
+        position: { x: 2, y: 1, z: 0 },
         rotation: { x: 0, y: 0, z: 0 },
         scale: { x: 1, y: 1, z: 1 },
         visible: true,
@@ -428,12 +437,19 @@ describe('仿真实验室 —— 从场景编辑器加载场景', () => {
     window.addEventListener('unhandledrejection', onUnhandled)
 
     await wrapper.find('button[title="从场景编辑器加载场景"]').trigger('click')
-    await waitUntil(() => wrapper.find('.message-toast').exists())
+    await waitUntil(
+      () =>
+        wrapper.find('.message-toast').exists() &&
+        wrapper.find('.message-toast').text().includes('跳过'),
+    )
     await settle()
 
     window.removeEventListener('unhandledrejection', onUnhandled)
 
-    expect(wrapper.find('.message-toast').text()).toBe('加载场景失败')
+    // 坏模型被跳过，场景里的好立方体照常进入实验室
+    expect(readObjectCount(wrapper)).toBe(1)
+    expect(wrapper.find('.message-toast').text()).toContain('坏模型')
+    expect(wrapper.find('.error-overlay').exists()).toBe(false)
     expect(loadModelById).toHaveBeenCalledWith('model-missing')
     expect(telemetryMock.reportError).toHaveBeenCalledWith(expect.any(Error), '/simulation-lab')
     expect(rejections).toEqual([])
@@ -668,9 +684,7 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
     ;(select.element as HTMLSelectElement).value = '60'
     await select.trigger('change')
 
-    await waitUntil(() =>
-      wrapper.find('.message-toast').text().includes('场地已切换为 60 × 60'),
-    )
+    await waitUntil(() => wrapper.find('.message-toast').text().includes('场地已切换为 60 × 60'))
     expect((select.element as HTMLSelectElement).value).toBe('60')
     expect(readObjectCount(wrapper)).toBe(2)
   })
@@ -749,9 +763,7 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
 
     const wrapper = await mountLab()
 
-    await waitUntil(() =>
-      wrapper.find('.message-toast').text().includes('编辑器交接场景解析失败'),
-    )
+    await waitUntil(() => wrapper.find('.message-toast').text().includes('编辑器交接场景解析失败'))
     expect(sessionStorage.getItem('lab-handoff-scene')).toBe('{ 坏数据')
   })
 

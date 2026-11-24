@@ -87,10 +87,15 @@ const parseModelFile = async (file: File, format: string): Promise<THREE.Object3
     case 'glb':
     case 'gltf':
       return new Promise<THREE.Object3D>((resolve, reject) => {
-        new GLTFLoader().parse(buffer, '', (gltf) => {
-          if (gltf.scene) resolve(gltf.scene)
-          else reject(new Error('GLTF文件不包含场景'))
-        }, reject)
+        new GLTFLoader().parse(
+          buffer,
+          '',
+          (gltf) => {
+            if (gltf.scene) resolve(gltf.scene)
+            else reject(new Error('GLTF文件不包含场景'))
+          },
+          reject,
+        )
       })
     case 'obj':
       // OBJLoader.parse 是同步的，而且要的是文本而不是二进制
@@ -99,6 +104,29 @@ const parseModelFile = async (file: File, format: string): Promise<THREE.Object3
       return new FBXLoader().parse(buffer, '')
     default:
       throw new Error(`不支持的模型格式: ${format}`)
+  }
+}
+
+/**
+ * 模型加载上限：后端卡住 / 大文件解析都不允许无限等待。
+ *
+ * 加载方（编辑器导入、实验室交接）都靠这个上限把「一直转圈」变成
+ * 一条可解释的失败信息；失败后用户仍可重试。
+ */
+const MODEL_LOAD_TIMEOUT_MS = 10000
+
+const withModelLoadTimeout = async <T>(task: Promise<T>, label: string): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${label}超时（${MODEL_LOAD_TIMEOUT_MS / 1000} 秒）`)),
+      MODEL_LOAD_TIMEOUT_MS,
+    )
+  })
+  try {
+    return await Promise.race([task, timeout])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
 }
 
@@ -179,19 +207,25 @@ export const useModelStore = defineStore('model', () => {
 
     const file = uploadedFiles.get(id)
     if (file) {
-      return await parseModelFile(file, model.format)
+      return await withModelLoadTimeout(
+        parseModelFile(file, model.format),
+        `模型「${model.name}」解析`,
+      )
     }
 
     if (model.persisted) {
       // ownerToken 在 action 内取，避免模块顶层的循环依赖
       const { ownerToken } = useLlmStore()
-      return await loadModel(`${API_BASE}${model.modelUrl}`, {
-        headers: ownerToken ? { 'X-Owner-Token': ownerToken } : undefined,
-        format: model.format,
-      })
+      return await withModelLoadTimeout(
+        loadModel(`${API_BASE}${model.modelUrl}`, {
+          headers: ownerToken ? { 'X-Owner-Token': ownerToken } : undefined,
+          format: model.format,
+        }),
+        `模型「${model.name}」加载`,
+      )
     }
 
-    return await loadModel(model.modelUrl)
+    return await withModelLoadTimeout(loadModel(model.modelUrl), `模型「${model.name}」加载`)
   }
 
   /**
@@ -274,9 +308,7 @@ export const useModelStore = defineStore('model', () => {
       if (!ownerToken) return
       const list = await listUploadedModels(ownerToken)
       const knownIds = new Set(models.value.map((model) => model.id))
-      const serverEntries = list.items
-        .filter((item) => !knownIds.has(item.id))
-        .map(toModelEntry)
+      const serverEntries = list.items.filter((item) => !knownIds.has(item.id)).map(toModelEntry)
       if (serverEntries.length > 0) {
         // 服务端按 created_at 倒序返回，插到头部保持「最新在上」
         models.value = [...serverEntries, ...models.value]

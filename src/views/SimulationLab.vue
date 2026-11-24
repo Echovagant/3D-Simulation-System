@@ -1,5 +1,8 @@
 <template>
-  <div class="simulation-lab">
+  <div
+    class="simulation-lab"
+    :data-init-stage="initLoading ? initStage : initError ? 'error' : 'ready'"
+  >
     <!-- 初始化加载态：Rapier 是运行时加载的 WASM，加载与建世界期间盖全屏（对齐 SceneEditor 的 overlay 标准） -->
     <div v-if="initLoading" class="loading-overlay">
       <div class="loading-spinner"></div>
@@ -446,11 +449,7 @@
             <button class="export-btn" @click="exportData">导出数据</button>
           </div>
           <div class="parameter-item">
-            <button
-              class="record-btn"
-              title="记录本次运行"
-              @click="recordCurrentRun"
-            >
+            <button class="record-btn" title="记录本次运行" @click="recordCurrentRun">
               记录本次运行
             </button>
           </div>
@@ -521,7 +520,10 @@ import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/co
 import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
 import { WEDGE_VERTICES, createWedgeGeometry } from '@/utils/primitiveFactory'
-import { applySceneEnvironmentToThree, type SceneEnvironmentLightRig } from '@/utils/sceneEnvironmentApply'
+import {
+  applySceneEnvironmentToThree,
+  type SceneEnvironmentLightRig,
+} from '@/utils/sceneEnvironmentApply'
 import {
   DEFAULT_SCENE_ENVIRONMENT,
   SCENE_TIME_PRESETS,
@@ -536,12 +538,7 @@ import {
   getImpulseMagnitude,
   type ImpulseStrength,
 } from '@/utils/objectImpulse'
-import type {
-  SceneDocument,
-  SceneDocumentObject,
-  SceneEnvironment,
-  SceneIndexEntry,
-} from '@/types'
+import type { SceneDocument, SceneDocumentObject, SceneEnvironment, SceneIndexEntry } from '@/types'
 
 // 引入状态管理
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
@@ -811,11 +808,7 @@ const initThree = () => {
   // ⚠️ 之前这里写的是 (0, 2, 0)，而相机 lookAt 的是 (0, 0, 0)：
   // 控制器第一次 update 就会把相机改瞄到 2 米高的原点上方，
   // 于是地面和物体整体被压到画面下半，上半屏空着——就是「场景偏下」的那一下。
-  orbitControls.target.set(
-    labFraming.target.x,
-    labFraming.target.y,
-    labFraming.target.z,
-  )
+  orbitControls.target.set(labFraming.target.x, labFraming.target.y, labFraming.target.z)
 
   // 添加光源：与编辑器同一套三点布光 + 半球光，环境才能原样承接
   labLights.ambient = new THREE.AmbientLight(0xffffff, 0.16)
@@ -1119,10 +1112,7 @@ const alignBodiesToMeshes = () => {
 
     const isStatic = physics.type === 'static' || physics.mass === 0
     if (isStatic) {
-      body.setTranslation(
-        { x: child.position.x, y: child.position.y, z: child.position.z },
-        true,
-      )
+      body.setTranslation({ x: child.position.x, y: child.position.y, z: child.position.z }, true)
     }
 
     const q = child.quaternion
@@ -1503,7 +1493,15 @@ const loadPreset = async (presetId: string) => {
 const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => {
   if (!objData.modelId) return false
 
-  const model = await modelStore.loadModelById(objData.modelId)
+  let model: THREE.Object3D | null = null
+  try {
+    model = await modelStore.loadModelById(objData.modelId)
+  } catch (error) {
+    // 单个模型加载失败不能拖垮整场：记下名字，继续加载其余物体
+    console.warn(`[SimulationLab] 模型加载失败：${objData.name || objData.modelId}`, error)
+    reportError(error, '/simulation-lab')
+    return false
+  }
   if (!model) return false
 
   model.position.set(objData.position.x, objData.position.y, objData.position.z)
@@ -1545,13 +1543,22 @@ const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => 
   return true
 }
 
+interface SceneApplyResult {
+  loaded: number
+  skipped: string[]
+}
+
 /**
  * 把一份场景文档落到实验室：清场 → 逐个建物体 → 初始化物理。
  *
  * 「从编辑器加载」与「只读分享回放」共用这一条路径——
  * 两边必须是同一套加载语义，否则分享出去的演示就不是同一回事。
+ *
+ * 模型按并行加载：模型文件都在服务端/磁盘上，串行等待会把 N 个模型的
+ * 延迟叠成 N 倍，交接场景很容易撞上初始化超时。失败的模型跳过并回报，
+ * 不让一个坏模型把整场仿真清空。
  */
-const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
+const applySceneDocument = async (doc: SceneDocument): Promise<SceneApplyResult> => {
   // 场地先跟文档对齐：40/60 的场景不能落在 20×20 的地面上（边界外的物体会直接掉下去）
   const docWorldSize = normalizeWorldSize(doc.worldSize ?? worldSize.value)
   worldSize.value = docWorldSize
@@ -1560,17 +1567,22 @@ const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
   // 移除现有物体
   clearPhysicsObjects()
 
+  // 先把模型加载全部发起，再同步建基本体：模型网络/磁盘延迟不再串行累加
+  const modelObjects = doc.objects.filter((item) => item.type === 'model')
+  const modelResultsPromise = Promise.all(
+    modelObjects.map(async (objData) => ({
+      objData,
+      loaded: await addModelToLab(objData),
+    })),
+  )
+
   for (const objData of doc.objects) {
-    if (objData.type === 'model') {
-      await addModelToLab(objData)
-      continue
-    }
+    if (objData.type === 'model') continue
 
     // 场景编辑器用 cube / sphere / ramp 命名基本体，实验室用 box / sphere / ramp。
     // ramp 不再降级：视觉是楔形，碰撞是与编辑器/渲染页一致的凸包。
     createPhysicsObject({
-      type:
-        objData.type === 'sphere' ? 'sphere' : objData.type === 'ramp' ? 'ramp' : 'box',
+      type: objData.type === 'sphere' ? 'sphere' : objData.type === 'ramp' ? 'ramp' : 'box',
       name: objData.name,
       position: objData.position,
       rotation: objData.rotation,
@@ -1586,6 +1598,11 @@ const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
     })
   }
 
+  const modelResults = await modelResultsPromise
+  const skipped = modelResults
+    .filter((item) => !item.loaded)
+    .map((item) => item.objData.name || item.objData.modelId || '未命名模型')
+
   // 初始化物理：地面尺寸跟着文档里的场地走
   await initPhysics(scene, labGroundOptions())
   alignBodiesToMeshes()
@@ -1599,6 +1616,8 @@ const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
   simulationTime.value = 0
   // 交接/加载场景后直接开跑：用户是来看仿真的，不应该再点一次播放
   startPlayback()
+
+  return { loaded: doc.objects.length - skipped.length, skipped }
 }
 
 /**
@@ -1622,8 +1641,13 @@ const loadSceneFromEditor = async (): Promise<boolean> => {
   }
 
   try {
-    await applySceneDocument(doc)
-    displayMessage(`已从场景编辑器加载: ${doc.name}`)
+    const applied = await applySceneDocument(doc)
+    displayMessage(
+      `已从场景编辑器加载: ${doc.name}` +
+        (applied.skipped.length
+          ? `（${applied.loaded} 个物体，跳过：${applied.skipped.join('、')}）`
+          : ''),
+    )
     return true
   } catch (error) {
     console.warn('[SimulationLab] 加载场景失败', error)
@@ -1688,8 +1712,9 @@ const consumeHandoffScene = async (): Promise<boolean> => {
     return false
   }
 
+  let applied: SceneApplyResult
   try {
-    await applySceneDocument(result.document)
+    applied = await applySceneDocument(result.document)
   } catch (error) {
     console.warn('[SimulationLab] 加载编辑器交回的场景失败', error)
     reportError(error, '/simulation-lab')
@@ -1713,8 +1738,11 @@ const consumeHandoffScene = async (): Promise<boolean> => {
     SCENE_WEATHER_PRESETS.find((item) => item.id === environment.weather)?.name ??
     environment.weather
   displayMessage(
-    `已接收编辑器场景：${result.document.name}（${result.document.objects.length} 个物体）` +
-      ` · 场地 ${worldSize.value} × ${worldSize.value} · ${timeName}/${weatherName}`,
+    `已接收编辑器场景：${result.document.name}（${applied.loaded} 个物体` +
+      (applied.skipped.length
+        ? `，跳过 ${applied.skipped.length} 个：${applied.skipped.join('、')}`
+        : '') +
+      `） · 场地 ${worldSize.value} × ${worldSize.value} · ${timeName}/${weatherName}`,
   )
   return true
 }
@@ -1965,8 +1993,7 @@ const restoreExperimentConfig = () => {
 
   gravity.value = numberOr(parsed.gravity, gravity.value)
   simulationSpeed.value = numberOr(parsed.simulationSpeed, simulationSpeed.value)
-  recordData.value =
-    typeof parsed.recordData === 'boolean' ? parsed.recordData : recordData.value
+  recordData.value = typeof parsed.recordData === 'boolean' ? parsed.recordData : recordData.value
   samplingInterval.value = numberOr(parsed.samplingInterval, samplingInterval.value)
 
   // 恢复出来的摩擦力/弹性系数成为全局覆盖：物理世界重建后要重新下发
@@ -2071,92 +2098,164 @@ const startLabRuntime = () => {
 /** 初始化超时：任何一步挂起都不允许页面永远转圈 */
 const INIT_TIMEOUT_MS = 15000
 let initTimedOut = false
+let initTimer: number | null = null
+/** 配置回填与运行时注册都只做一次：重试不能覆盖用户当前参数、也不能叠第二个渲染循环 */
+let configRestored = false
+let labRuntimeStarted = false
+/** 初始化阶段轨迹：出错时能说清卡在哪一步，也写进 window.__LAB_INIT_DIAG__ */
+const initHistory = ref<{ stage: string; at: number }[]>([])
 
-/** 初始化全流程：3D 视图 → 物理引擎 → 接收交接场景 → 启动渲染 */
-const runInitSequence = async () => {
+const publishInitDiagnostics = () => {
+  if (typeof window === 'undefined') return
+  ;(window as { __LAB_INIT_DIAG__?: unknown }).__LAB_INIT_DIAG__ = {
+    stage: initStage.value,
+    loading: initLoading.value,
+    error: initError.value,
+    // 显式展开：直接放 ref 里的对象会被 Vue 代理，控制台/序列化可能拿不到字段
+    history: initHistory.value.map((item) => ({ stage: item.stage, at: item.at })),
+    userAgent: navigator.userAgent,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+const setInitStage = (stage: string) => {
+  initStage.value = stage
+  initHistory.value.push({ stage, at: Date.now() })
+  if (initHistory.value.length > 24) initHistory.value.shift()
+  publishInitDiagnostics()
+}
+
+const clearInitTimer = () => {
+  if (initTimer !== null) {
+    window.clearTimeout(initTimer)
+    initTimer = null
+  }
+}
+
+const failInit = (error: unknown, options: { timeout?: boolean } = {}) => {
+  const detail =
+    error instanceof Error && error.message ? error.message : typeof error === 'string' ? error : ''
+  console.warn('[SimulationLab] 初始化失败', error)
+  reportError(error, '/simulation-lab')
+  initError.value = options.timeout
+    ? `${detail}。请检查浏览器硬件加速、网络与后端是否可用，然后点「重试」。`
+    : detail
+      ? `初始化失败（卡在「${initStage.value}」）：${detail}`
+      : '初始化失败，请检查浏览器硬件加速或网络后重试'
+  publishInitDiagnostics()
+}
+
+/** 开始一轮初始化：加载态与超时保护先于任何初始化动作生效 */
+const beginInit = () => {
   initLoading.value = true
   initError.value = ''
   initTimedOut = false
-  initStage.value = '准备 3D 视图…'
-
-  const timer = window.setTimeout(() => {
+  initHistory.value = []
+  setInitStage('初始化 3D 视图…')
+  clearInitTimer()
+  initTimer = window.setTimeout(() => {
     if (!initLoading.value) return
     initTimedOut = true
-    initError.value = `初始化超时（${INIT_TIMEOUT_MS / 1000} 秒）：${
-      initStage.value
-    }没有完成。请检查浏览器硬件加速是否开启，或刷新后重试。`
+    failInit(new Error(`初始化超时（${INIT_TIMEOUT_MS / 1000} 秒）：${initStage.value}没有完成`), {
+      timeout: true,
+    })
     initLoading.value = false
+    publishInitDiagnostics()
   }, INIT_TIMEOUT_MS)
+}
 
-  try {
-    if (!scene || !renderer) {
-      initStage.value = '创建 3D 视图…'
+/** 无论成功、失败还是提前返回，都必须走到这里：加载态不允许永久停留 */
+const finishInit = () => {
+  clearInitTimer()
+  if (!initTimedOut) initLoading.value = false
+  publishInitDiagnostics()
+}
+
+/** 初始化步骤：3D 视图 → 物理引擎 → 接收交接场景 → 启动渲染 */
+const runInitSteps = async () => {
+  if (!scene || !renderer) {
+    setInitStage('创建 3D 视图…')
+    try {
       initThree()
+    } catch (error) {
+      const reason = (error instanceof Error ? error.message : String(error)).replace(/[。.]$/, '')
+      throw new Error(
+        `3D 视图初始化失败：${reason}。请开启浏览器硬件加速（或更新显卡驱动）后点「重试」。`,
+      )
     }
-    if (initTimedOut) return
+  }
+  if (initTimedOut) return
 
-    initStage.value = '加载物理引擎…'
-    await initializePhysicsWorld()
-    if (initTimedOut) return
+  if (!configRestored) {
+    // 回填上次保存的实验配置（物理参数等物理世界建好后再同步）
+    restoreExperimentConfig()
+    configRestored = true
+  }
 
-    initStage.value = '接收编辑器场景…'
-    const handoffApplied = await consumeHandoffScene()
-    if (initTimedOut) return
+  setInitStage('加载物理引擎…')
+  await initializePhysicsWorld()
+  if (initTimedOut) return
 
+  setInitStage('接收编辑器场景…')
+  const handoffApplied = await consumeHandoffScene()
+  if (initTimedOut) return
+
+  setInitStage('启动渲染…')
+  if (!labRuntimeStarted) {
     startLabRuntime()
-    // applySceneDocument 内部已经 startPlayback；这里只兜底「没有交接但带着
-    // ?from=editor 进来」的情况——保持演示场景，让用户自己点播放。
-    if (handoffApplied) startPlayback()
+    labRuntimeStarted = true
+  }
+  // applySceneDocument 内部已经 startPlayback；这里只兜底「没有交接但带着
+  // ?from=editor 进来」的情况——保持演示场景，让用户自己点播放。
+  if (handoffApplied) startPlayback()
+  setInitStage('就绪')
+}
+
+const runInitSequence = async () => {
+  beginInit()
+  try {
+    await runInitSteps()
   } catch (error) {
-    console.warn('[SimulationLab] 初始化失败', error)
-    reportError(error, '/simulation-lab')
-    initError.value =
-      error instanceof Error && error.message
-        ? `初始化失败：${error.message}`
-        : '初始化失败，请检查浏览器硬件加速或网络后重试'
+    failInit(error)
   } finally {
-    window.clearTimeout(timer)
-    if (!initTimedOut) initLoading.value = false
+    finishInit()
   }
 }
 
 /** 重试入口：error-overlay 的重试按钮，重跑整段初始化 */
 const retryInit = async () => {
+  // 上下文已丢失时，原来的 canvas/renderer 不能复用；直接重载最稳
+  if (renderer?.getContext?.()?.isContextLost?.()) {
+    window.location.reload()
+    return
+  }
   await runInitSequence()
+}
+
+/** WebGL 上下文丢失：显卡驱动重置或资源不足时，画面会静默变黑，必须给出明确错误 */
+const handleContextLost = (event: Event) => {
+  event.preventDefault()
+  failInit(new Error('3D 上下文丢失（显卡驱动重置或资源不足）'))
+  initLoading.value = false
 }
 
 // 生命周期
 onMounted(async () => {
-  try {
-    // 初始化 Three.js：WebGL 上下文创建失败必须走错误浮层，
-    // 不能把异常抛在 mounted 里——那样 initLoading 会永远停在 true。
-    initThree()
-  } catch (error) {
-    console.warn('[SimulationLab] 3D 视图初始化失败', error)
-    reportError(error, '/simulation-lab')
-    initLoading.value = false
-    initError.value =
-      '3D 视图初始化失败：浏览器没能创建 WebGL 上下文。' +
-      '请开启硬件加速（或更新显卡驱动）后点「重试」。'
-    return
-  }
+  // 加载态与超时保护在任何初始化动作之前生效：
+  // 即使 initThree / 配置回填 / 事件绑定抛出，也不会永远停在加载态。
+  await runInitSequence()
 
-  // 添加鼠标点击事件监听
   if (renderer) {
     renderer.domElement.addEventListener('click', handleMouseClick)
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost)
   }
-
-  // 回填上次保存的实验配置（物理参数等物理世界建好后再同步）
-  restoreExperimentConfig()
-
-  // 等待物理引擎并建世界：失败时 error-overlay 接管，可重试
-  await runInitSequence()
 })
 
 onUnmounted(() => {
   // 移除鼠标点击事件监听
   if (renderer) {
     renderer.domElement.removeEventListener('click', handleMouseClick)
+    renderer.domElement.removeEventListener('webglcontextlost', handleContextLost)
   }
 
   // 停止渲染循环
@@ -2916,7 +3015,8 @@ onMounted(() => {
     gap: 10px;
   }
 }
-/* 实验说明卡：实验目的、观察点与作业题（预设 experiment 元数据） */.experiment-card {
+/* 实验说明卡：实验目的、观察点与作业题（预设 experiment 元数据） */
+.experiment-card {
   background: var(--bg-panel-raised);
 }
 
