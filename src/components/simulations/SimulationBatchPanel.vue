@@ -688,6 +688,12 @@ onBeforeUnmount(() => {
   align-items: center;
 }
 
+/* 窄面板里 select/input 的 min-content 会顶宽整行（把删除按钮挤出面板），
+   允许收缩后由 flex:1 分配宽度 */
+.sim-sweep-row > * {
+  min-width: 0;
+}
+
 .sim-sweep-add,
 .sim-sweep-remove {
   background: var(--bg-inset);

@@ -14,8 +14,8 @@
       <nav class="entry-row" aria-label="功能入口">
         <RouterLink to="/scene-editor" class="pill"><i class="fa-solid fa-cubes" aria-hidden="true"></i>场景编辑器</RouterLink>
         <RouterLink to="/simulation-lab" class="pill"><i class="fa-solid fa-flask" aria-hidden="true"></i>仿真实验室</RouterLink>
-        <RouterLink to="/model-library" class="pill"><i class="fa-solid fa-box-open" aria-hidden="true"></i>模型库</RouterLink>
-        <RouterLink to="/ai-playground" class="pill"><i class="fa-solid fa-robot" aria-hidden="true"></i>AI 演武场</RouterLink>
+        <RouterLink to="/resource-center" class="pill"><i class="fa-solid fa-box-open" aria-hidden="true"></i>资源中心</RouterLink>
+        <RouterLink to="/ai-lab/playground" class="pill"><i class="fa-solid fa-robot" aria-hidden="true"></i>AI 实验室</RouterLink>
       </nav>
     </section>
   </div>

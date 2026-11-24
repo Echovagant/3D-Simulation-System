@@ -182,6 +182,8 @@ onUnmounted(() => {
   width: 340px;
   flex-shrink: 0;
   border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .pane-center {
@@ -219,6 +221,8 @@ onUnmounted(() => {
 
 .pane-right-block {
   min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .pane-right-block.audit {
@@ -263,6 +267,37 @@ onUnmounted(() => {
 .side-body {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* 紧凑宽度（约浏览器 110% 缩放）：两侧栏收窄，给中间视口留空间 */
+@media (max-width: 1500px) {
+  .pane {
+    padding: 12px;
+  }
+
+  .pane-left {
+    width: 300px;
+  }
+
+  .pane-right {
+    width: 330px;
+  }
+}
+
+@media (max-width: 1360px) {
+  .pane-left {
+    width: 280px;
+  }
+
+  .pane-right {
+    width: 300px;
+  }
+
+  .center-viewport {
+    flex-basis: 50%;
+  }
 }
 
 .side-body :deep(.wb-panel-title) {

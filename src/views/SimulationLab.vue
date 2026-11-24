@@ -1830,6 +1830,8 @@ onMounted(() => {
 .simulation-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
   padding: 10px 15px;
   background-color: var(--bg-panel-raised);
   color: var(--text-1);
@@ -1839,6 +1841,7 @@ onMounted(() => {
 
 .toolbar-group {
   display: flex;
+  flex-shrink: 0;
   gap: 5px;
   align-items: center;
 }
@@ -1873,10 +1876,12 @@ onMounted(() => {
   gap: 8px;
   color: var(--text-2);
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .speed-control input {
   width: 80px;
+  flex-shrink: 0;
   accent-color: var(--accent);
 }
 
@@ -1923,9 +1928,12 @@ onMounted(() => {
 .preset-selector {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 
 .preset-selector select {
+  max-width: 200px;
+  min-width: 0;
   padding: 6px 10px;
   border: none;
   border-radius: 4px;
@@ -2051,7 +2059,41 @@ onMounted(() => {
   font-size: var(--text-xs);
   color: var(--text-3);
   max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 1.4;
+}
+
+/* 紧凑宽度（约浏览器 110% 缩放）：工具条允许换行，先收掉长描述，避免标签竖排 */
+@media (max-width: 1500px) {
+  .simulation-toolbar {
+    gap: 10px;
+    padding: 8px 12px;
+  }
+
+  .speed-control input {
+    width: 64px;
+  }
+
+  .preset-desc {
+    display: none;
+  }
+
+  .experiment-panel {
+    width: clamp(280px, 24vw, 320px);
+    padding: 16px;
+  }
+}
+
+@media (max-width: 1360px) {
+  .simulation-toolbar {
+    gap: 8px;
+  }
+
+  .impulse-count {
+    font-size: 11px;
+  }
 }
 
 .parameter-item {
