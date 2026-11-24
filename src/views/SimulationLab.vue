@@ -2099,6 +2099,8 @@ const startLabRuntime = () => {
 const INIT_TIMEOUT_MS = 15000
 let initTimedOut = false
 let initTimer: number | null = null
+/** 组件是否已卸载：初始化是异步的，离开页面后不能再启动渲染/改状态 */
+let labDisposed = false
 /** 配置回填与运行时注册都只做一次：重试不能覆盖用户当前参数、也不能叠第二个渲染循环 */
 let configRestored = false
 let labRuntimeStarted = false
@@ -2167,6 +2169,7 @@ const beginInit = () => {
 /** 无论成功、失败还是提前返回，都必须走到这里：加载态不允许永久停留 */
 const finishInit = () => {
   clearInitTimer()
+  if (labDisposed) return
   if (!initTimedOut) initLoading.value = false
   publishInitDiagnostics()
 }
@@ -2194,11 +2197,11 @@ const runInitSteps = async () => {
 
   setInitStage('加载物理引擎…')
   await initializePhysicsWorld()
-  if (initTimedOut) return
+  if (initTimedOut || labDisposed) return
 
   setInitStage('接收编辑器场景…')
   const handoffApplied = await consumeHandoffScene()
-  if (initTimedOut) return
+  if (initTimedOut || labDisposed) return
 
   setInitStage('启动渲染…')
   if (!labRuntimeStarted) {
@@ -2216,7 +2219,7 @@ const runInitSequence = async () => {
   try {
     await runInitSteps()
   } catch (error) {
-    failInit(error)
+    if (!labDisposed) failInit(error)
   } finally {
     finishInit()
   }
@@ -2252,6 +2255,10 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  // 初始化可能还在 await：标记卸载并停掉看门狗，异步续跑不会再动已卸载的组件
+  labDisposed = true
+  clearInitTimer()
+
   // 移除鼠标点击事件监听
   if (renderer) {
     renderer.domElement.removeEventListener('click', handleMouseClick)

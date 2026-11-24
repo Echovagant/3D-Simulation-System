@@ -140,6 +140,55 @@ const isFullBleed = computed(() =>
   ),
 )
 
+/**
+ * 这三个页面各自要创建高性能 WebGL 上下文。
+ *
+ * 装饰背景用的是 `low-power` 上下文：和主视口同时存在时，双显卡机器可能
+ * 需要切换 GPU，创建主视口上下文会明显变慢（表现为「有时初始化很久」）。
+ * 进入这些页面时先释放背景上下文，离开后再换一张新 canvas 重建。
+ */
+const isHeavy3DRoute = (path: string) =>
+  FULL_BLEED_ROUTES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
+
+let backgroundNeedsFreshCanvas = false
+
+const stopBackground = () => {
+  if (!bgHandle) return
+  bgHandle.dispose()
+  bgHandle = null
+  // forceContextLoss 之后同一张 canvas 不能再拿新上下文：下次重建要换一张
+  backgroundNeedsFreshCanvas = true
+}
+
+const replaceBackgroundCanvas = (): HTMLCanvasElement | null => {
+  const old = bgCanvas.value
+  if (!old?.parentElement) return null
+  const fresh = document.createElement('canvas')
+  fresh.className = old.className
+  fresh.setAttribute('aria-hidden', 'true')
+  old.replaceWith(fresh)
+  bgCanvas.value = fresh
+  return fresh
+}
+
+const startBackground = () => {
+  if (bgHandle || isHeavy3DRoute($route.path)) return
+  const canvas = backgroundNeedsFreshCanvas ? replaceBackgroundCanvas() : bgCanvas.value
+  if (!canvas) return
+  backgroundNeedsFreshCanvas = false
+  try {
+    bgHandle = mountGeometryBackground(canvas)
+  } catch (error) {
+    console.warn('[App] 背景渲染初始化失败，已跳过装饰背景', error)
+    bgHandle = null
+  }
+}
+
+const syncBackgroundForRoute = (path: string) => {
+  if (isHeavy3DRoute(path)) stopBackground()
+  else startBackground()
+}
+
 // 导航高亮：按路径前缀归并到五个入口。
 // 旧地址（/model-library、/ai-playground 等）重定向后路径已变成新地址，
 // 因此这里只需认新路径，高亮不会丢。
@@ -194,6 +243,9 @@ watch(
     if (sidebarShow.value) {
       sidebarShow.value = false
     }
+
+    // 3D 主页面与装饰背景不能同时占高性能/低功耗两个上下文
+    syncBackgroundForRoute(newPath)
   },
   { immediate: true }, // 组件初始化时立即执行一次（替代顶层执行）
 )
@@ -207,20 +259,12 @@ onMounted(() => {
   //
   // 背景是纯装饰：WebGL 不可用（硬件加速关闭、驱动异常）时它不能把整个应用
   // 的挂载流程带崩——否则路由页面的 onMounted 都不会执行，页面只剩加载态。
-  if (bgCanvas.value) {
-    try {
-      bgHandle = mountGeometryBackground(bgCanvas.value)
-    } catch (error) {
-      console.warn('[App] 背景渲染初始化失败，已跳过装饰背景', error)
-      bgHandle = null
-    }
-  }
+  // 3D 主页面（编辑器/实验室/AI 实验室）进入时先释放背景上下文，离开后再重建。
+  syncBackgroundForRoute($route.path)
   // 空闲预热 Rapier wasm：仿真实验室/场景编辑器首开免等引擎下载。
   // 动态 import 发生在浏览器空闲时，不占首屏带宽与 LCP。
   const warmRapier = () => {
-    void import('./composables/loadRapier')
-      .then((m) => m.loadRapier())
-      .catch(() => {}) // 预热失败不响应用户：真正进入页面时按需加载会重试
+    void import('./composables/loadRapier').then((m) => m.loadRapier()).catch(() => {}) // 预热失败不响应用户：真正进入页面时按需加载会重试
   }
   if ('requestIdleCallback' in window) {
     requestIdleCallback(warmRapier, { timeout: 4000 })
@@ -232,8 +276,7 @@ onMounted(() => {
 // 组件卸载时移除监听，避免内存泄漏
 onUnmounted(() => {
   window.removeEventListener('resize', checkIsMobile)
-  bgHandle?.dispose()
-  bgHandle = null
+  stopBackground()
   // 移除点击事件监听
   document.removeEventListener('click', handleOutsideClick)
 })
@@ -267,7 +310,7 @@ onUnmounted(() => {
 /* 4% grain：防长渐变在 8bit 屏幕上的条带，加一层缎面质感。
    SVG data URI 零请求；soft-light 在近黑表面上双向调制，不压暗阴影层。 */
 .app-background::after {
-  content: "";
+  content: '';
   position: absolute;
   inset: 0;
   z-index: 1;

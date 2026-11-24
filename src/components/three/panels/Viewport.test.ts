@@ -296,11 +296,59 @@ describe('Viewport 拾取', () => {
         bubbles: true,
       }),
     )
+    // 拖拽更新合并到 rAF：等一帧再断言
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     expect(store.objects[0].threeObject?.position.x).toBeGreaterThan(1)
 
     window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
     expect(store.canUndo).toBe(true)
     expect(store.simulationState.isPaused).toBe(false)
+  })
+
+  it('一帧内的多条 pointermove 只写一次 store（高频鼠标合并到 rAF）', async () => {
+    const { scene, camera, cube } = buildPickScene()
+    const { container } = await mountViewport({ scene, camera })
+
+    const store = useSceneEditorStore()
+    store.addObject({
+      uuid: cube.uuid,
+      name: 'Cube',
+      type: 'cube',
+      position: { x: 0, y: 1, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      threeObject: cube,
+    })
+
+    const start = toClientCoords(new THREE.Vector3(0, 1, 0), camera)
+    container?.dispatchEvent(
+      new MouseEvent('pointerdown', {
+        clientX: start.clientX,
+        clientY: start.clientY,
+        button: 0,
+        bubbles: true,
+      }),
+    )
+
+    const updateSpy = vi.spyOn(store, 'updateObject')
+    for (let i = 1; i <= 6; i++) {
+      const target = toClientCoords(new THREE.Vector3(i * 0.4, 1, 0), camera)
+      window.dispatchEvent(
+        new MouseEvent('pointermove', {
+          clientX: target.clientX,
+          clientY: target.clientY,
+          bubbles: true,
+        }),
+      )
+    }
+
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+
+    // 6 条 move 合并成 1 次 store 更新；位置取最后一条
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(store.objects[0].threeObject?.position.x).toBeGreaterThan(1)
+
+    window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
   })
 
   it('拖拽时按住 Shift 会把位置吸附到 0.5 米网格', async () => {
@@ -337,6 +385,7 @@ describe('Viewport 拾取', () => {
         bubbles: true,
       }),
     )
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 
     const position = store.objects[0].threeObject?.position
     expect((position?.x ?? 0) * 2).toBeCloseTo(Math.round((position?.x ?? 0) * 2), 6)
@@ -402,16 +451,10 @@ describe('Viewport 拾取', () => {
     camera.lookAt(0, 1, 0)
     camera.updateMatrixWorld(true)
 
-    const cubeA = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial(),
-    )
+    const cubeA = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial())
     cubeA.position.set(-1.5, 1, 0)
     scene.add(cubeA)
-    const cubeB = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial(),
-    )
+    const cubeB = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial())
     cubeB.position.set(1.5, 1, 0)
     scene.add(cubeB)
     scene.updateMatrixWorld(true)

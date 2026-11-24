@@ -32,11 +32,7 @@ import type { Scene, Camera, WebGLRenderer, Object3D } from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls'
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
 import type { SceneDocument } from '@/types'
-import {
-  applyPivotDelta,
-  type GizmoMode,
-  type TransformTriple,
-} from '@/utils/sceneTransform'
+import { applyPivotDelta, type GizmoMode, type TransformTriple } from '@/utils/sceneTransform'
 
 // 定义相机更新事件的数据类型
 interface CameraUpdateData {
@@ -112,6 +108,16 @@ interface ObjectDragState {
 }
 
 let dragState: ObjectDragState | null = null
+/**
+ * 指针移动按帧合并。
+ *
+ * 高刷新率鼠标的 pointermove 可以到 1000Hz；每来一条就更新 store 会触发
+ * 整棵属性面板重渲染。合并到 rAF 后最多每帧一次，拖拽跟手且不抖。
+ */
+let dragFrameId: number | null = null
+let pendingDragPointer: { clientX: number; clientY: number; shiftKey: boolean } | null = null
+let gizmoFrameId: number | null = null
+let pendingGizmoPointer: { clientX: number; clientY: number } | null = null
 const DRAG_THRESHOLD_PX = 4
 /** 最近一次左键按下的位置：用来区分「点击」与「转完相机后补发的 click」 */
 let pressStart: { x: number; y: number } | null = null
@@ -443,6 +449,8 @@ const setTransformMode = (mode: TransformMode) => {
 const endGizmoDrag = () => {
   const state = gizmoDrag
   if (!state) return
+  // 退出前把最后一帧补上；取消未执行的 rAF，避免结束后又更新一次
+  flushPendingGizmoMove()
   gizmoDrag = null
   window.removeEventListener('pointermove', handleGizmoPointerMove, true)
   window.removeEventListener('pointerup', handleGizmoPointerUp, true)
@@ -502,43 +510,78 @@ const startGizmoDrag = (event: PointerEvent): boolean => {
   return true
 }
 
-/** gizmo 拖动中：把 pivot 的变化摊到每个选中对象，并同步 store / 刚体 */
-const handleGizmoPointerMove = (event: PointerEvent) => {
-  const state = gizmoDrag
+/** 把最新一次 gizmo 指针位置落到对象上（每帧最多一次） */
+const flushGizmoMove = () => {
+  const current = gizmoDrag
+  const point = pendingGizmoPointer
+  pendingGizmoPointer = null
+  if (!current || !point) return
+
   const controls = transformControls
-  if (!state || !controls) return
+  if (!controls) return
+  const pointer = gizmoPointer(point.clientX, point.clientY, -1)
+  if (!pointer) return
+  try {
+    controls.pointerMove(pointer)
+  } catch {
+    // 卸载/切换模式时控件可能已销毁：这一步失败不应挡住收尾
+    return
+  }
+
+  if (!current.moved) {
+    // 第一次真正移动才入历史栈：点一下轴柄不留空撤销
+    sceneEditorStore.pushHistory('变换物体', current.beforeDocument)
+    current.moved = true
+  }
+
+  if (current.usesPivot && gizmoPivot && current.pivotStart) {
+    const results = applyPivotDelta(
+      current.items.map((item) => item.start),
+      current.pivotStart,
+      readTransform(gizmoPivot),
+      current.mode,
+    )
+    // 多选拖拽一次更新全部对象：逐个 updateObject 会复制 N 次 objects 数组
+    sceneEditorStore.updateObjects(
+      current.items.map((item, index) => ({
+        uuid: item.uuid,
+        properties: results[index],
+      })),
+    )
+    return
+  }
+
+  if (controls.object) {
+    const uuid = current.items[0]?.uuid
+    if (uuid) {
+      sceneEditorStore.updateObjects([{ uuid, properties: readTransform(controls.object) }])
+    }
+  }
+}
+
+/** gizmo 拖动中：把指针位置攒到下一帧，避免 1000Hz 的 move 事件反复重渲染面板 */
+const handleGizmoPointerMove = (event: PointerEvent) => {
+  if (!gizmoDrag) return
 
   // 捕获阶段拦下 move：OrbitControls 挂在画布上，收不到就不会偷偷转相机
   event.stopPropagation()
   event.preventDefault()
 
-  const pointer = gizmoPointer(event.clientX, event.clientY, -1)
-  if (!pointer) return
-  controls.pointerMove(pointer)
+  pendingGizmoPointer = { clientX: event.clientX, clientY: event.clientY }
+  if (gizmoFrameId !== null) return
+  gizmoFrameId = requestAnimationFrame(() => {
+    gizmoFrameId = null
+    flushGizmoMove()
+  })
+}
 
-  if (!state.moved) {
-    // 第一次真正移动才入历史栈：点一下轴柄不留空撤销
-    sceneEditorStore.pushHistory('变换物体', state.beforeDocument)
-    state.moved = true
+/** 结束 gizmo 拖拽前把最后一帧位置补上，避免松手位置与画面差一帧 */
+const flushPendingGizmoMove = () => {
+  if (gizmoFrameId !== null) {
+    cancelAnimationFrame(gizmoFrameId)
+    gizmoFrameId = null
   }
-
-  if (state.usesPivot && gizmoPivot && state.pivotStart) {
-    const results = applyPivotDelta(
-      state.items.map((item) => item.start),
-      state.pivotStart,
-      readTransform(gizmoPivot),
-      state.mode,
-    )
-    state.items.forEach((item, index) => {
-      sceneEditorStore.updateObject(item.uuid, results[index])
-    })
-    return
-  }
-
-  if (controls.object) {
-    const uuid = state.items[0]?.uuid
-    if (uuid) sceneEditorStore.updateObject(uuid, readTransform(controls.object))
-  }
+  flushGizmoMove()
 }
 
 const handleGizmoPointerUp = (event: PointerEvent) => {
@@ -546,6 +589,8 @@ const handleGizmoPointerUp = (event: PointerEvent) => {
   if (!state) return
 
   event.stopPropagation()
+  // 松手前补最后一帧，保证最终位置不落后于指针
+  flushPendingGizmoMove()
   gizmoDrag = null
   window.removeEventListener('pointermove', handleGizmoPointerMove, true)
   window.removeEventListener('pointerup', handleGizmoPointerUp, true)
@@ -592,11 +637,7 @@ const handleClick = (event: MouseEvent) => {
 
   // 触发点击事件
   const clickedObject = intersects.length > 0 ? intersects[0].object : null
-  emit(
-    'viewport-click',
-    clickedObject,
-    Boolean(event.ctrlKey || event.metaKey || event.shiftKey),
-  )
+  emit('viewport-click', clickedObject, Boolean(event.ctrlKey || event.metaKey || event.shiftKey))
 }
 
 /** 从命中的子对象往上找到 store 里登记的根对象（模型是 Group，命中是子 mesh） */
@@ -723,14 +764,17 @@ const handlePointerDown = (event: PointerEvent) => {
   window.addEventListener('pointercancel', handlePointerUp)
 }
 
-const handlePointerMove = (event: PointerEvent) => {
+/** 把最新一次拖拽指针位置落到对象上（每帧最多一次） */
+const flushDragMove = () => {
   const state = dragState
-  if (!state) return
+  const pending = pendingDragPointer
+  pendingDragPointer = null
+  if (!state || !pending) return
 
   if (!state.moved) {
     const distance = Math.hypot(
-      event.clientX - state.startClientX,
-      event.clientY - state.startClientY,
+      pending.clientX - state.startClientX,
+      pending.clientY - state.startClientY,
     )
     if (distance < DRAG_THRESHOLD_PX) return
 
@@ -739,27 +783,57 @@ const handlePointerMove = (event: PointerEvent) => {
     state.moved = true
   }
 
-  event.preventDefault()
-
-  const point = intersectHorizontalPlane(event.clientX, event.clientY, state.planeY)
+  const point = intersectHorizontalPlane(pending.clientX, pending.clientY, state.planeY)
   if (!point) return
 
   // 留 0.4 米边距：物体中心不能被拖到地面边缘之外
   const half = Math.max(1, sceneEditorStore.worldSize / 2 - 0.4)
   // 按住 Shift 吸附到 0.5 米网格：教学/展厅里要精确对齐时不用去属性面板敲数字
-  const snap = (value: number): number => (event.shiftKey ? Math.round(value * 2) / 2 : value)
+  const snap = (value: number): number => (pending.shiftKey ? Math.round(value * 2) / 2 : value)
+  const x = clamp(snap(point.x + state.offset.x), -half, half)
+  const z = clamp(snap(point.z + state.offset.z), -half, half)
+  // 指针没真正移动时不触发 store 更新：省掉一整轮面板重渲染
+  if (
+    Math.abs(x - state.object.position.x) < 0.0005 &&
+    Math.abs(z - state.object.position.z) < 0.0005
+  ) {
+    return
+  }
+
   sceneEditorStore.updateObject(state.uuid, {
-    position: {
-      x: clamp(snap(point.x + state.offset.x), -half, half),
-      y: state.planeY,
-      z: clamp(snap(point.z + state.offset.z), -half, half),
-    },
+    position: { x, y: state.planeY, z },
   })
+}
+
+const handlePointerMove = (event: PointerEvent) => {
+  if (!dragState) return
+  // preventDefault 必须同步调用：等到 rAF 再调就挡不住浏览器手势
+  event.preventDefault()
+  pendingDragPointer = {
+    clientX: event.clientX,
+    clientY: event.clientY,
+    shiftKey: event.shiftKey,
+  }
+  if (dragFrameId !== null) return
+  dragFrameId = requestAnimationFrame(() => {
+    dragFrameId = null
+    flushDragMove()
+  })
+}
+
+/** 松手/取消前补最后一帧，并取消未执行的 rAF */
+const flushPendingDragMove = () => {
+  if (dragFrameId !== null) {
+    cancelAnimationFrame(dragFrameId)
+    dragFrameId = null
+  }
+  flushDragMove()
 }
 
 const handlePointerUp = () => {
   const state = dragState
   if (!state) return
+  flushPendingDragMove()
   dragState = null
 
   // 恢复用户原来的暂停状态：本来暂停就继续暂停，本来在跑就继续跑
@@ -1027,7 +1101,10 @@ watch(
   border: 1px solid transparent;
   border-radius: 4px;
   cursor: pointer;
-  transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+  transition:
+    background-color 0.2s,
+    color 0.2s,
+    border-color 0.2s;
 }
 
 .viewport-mode-button:hover {

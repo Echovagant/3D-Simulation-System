@@ -22,10 +22,7 @@ import type {
 import { useModelStore } from './modelStore'
 import { useSceneSyncStore } from './sceneSyncStore'
 import { createPrimitiveMesh, isPrimitiveType } from '@/utils/primitiveFactory'
-import {
-  DEFAULT_MATERIAL_METALNESS,
-  DEFAULT_MATERIAL_ROUGHNESS,
-} from '@/data/materialPresets'
+import { DEFAULT_MATERIAL_METALNESS, DEFAULT_MATERIAL_ROUGHNESS } from '@/data/materialPresets'
 import {
   DEFAULT_SCENE_WORLD_SIZE,
   SCENE_FALL_LIMIT_Y,
@@ -699,14 +696,8 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
             type: obj.physics.type,
             shape: obj.physics.shape,
             mass: obj.physics.mass,
-            friction: normalizeUnitInterval(
-              obj.physics.friction,
-              DEFAULT_OBJECT_FRICTION,
-            ),
-            restitution: normalizeUnitInterval(
-              obj.physics.restitution,
-              DEFAULT_OBJECT_RESTITUTION,
-            ),
+            friction: normalizeUnitInterval(obj.physics.friction, DEFAULT_OBJECT_FRICTION),
+            restitution: normalizeUnitInterval(obj.physics.restitution, DEFAULT_OBJECT_RESTITUTION),
             ...(obj.physics.halfExtents
               ? {
                   halfExtents: {
@@ -786,8 +777,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
   const pushHistory = (label = '编辑', snapshot?: SceneDocument) => {
     if (isRestoringHistory) return
     historyPast.value.push({
-      ...(snapshot ??
-        buildSceneDocument('编辑历史', '__history__', { includeCamera: false })),
+      ...(snapshot ?? buildSceneDocument('编辑历史', '__history__', { includeCamera: false })),
       name: label,
     })
     if (historyPast.value.length > HISTORY_LIMIT) historyPast.value.shift()
@@ -954,10 +944,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
             ? sourcePhysics.mass
             : DEFAULT_OBJECT_MASS,
         friction: normalizeUnitInterval(sourcePhysics?.friction, DEFAULT_OBJECT_FRICTION),
-        restitution: normalizeUnitInterval(
-          sourcePhysics?.restitution,
-          DEFAULT_OBJECT_RESTITUTION,
-        ),
+        restitution: normalizeUnitInterval(sourcePhysics?.restitution, DEFAULT_OBJECT_RESTITUTION),
       }
       const created =
         objData.type === 'sphere'
@@ -1063,9 +1050,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
         updateObject(restored.uuid, {
           name: objData.name,
           ...(objData.color !== undefined ? { color: objData.color } : {}),
-          ...(objData.material
-            ? { material: normalizeMaterialSettings(objData.material) }
-            : {}),
+          ...(objData.material ? { material: normalizeMaterialSettings(objData.material) } : {}),
           position: objData.position,
           rotation: objData.rotation,
           scale: objData.scale,
@@ -1098,9 +1083,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       threeObject: model,
       modelId: objData.modelId,
       ...(objData.color !== undefined ? { color: objData.color } : {}),
-      ...(objData.material
-        ? { material: normalizeMaterialSettings(objData.material) }
-        : {}),
+      ...(objData.material ? { material: normalizeMaterialSettings(objData.material) } : {}),
       position: objData.position,
       rotation: objData.rotation,
       scale: objData.scale,
@@ -1271,9 +1254,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       scale: objectData.scale,
       visible: objectData.visible ?? true,
       ...(objectData.color !== undefined ? { color: objectData.color } : {}),
-      ...(objectData.material
-        ? { material: normalizeMaterialSettings(objectData.material) }
-        : {}),
+      ...(objectData.material ? { material: normalizeMaterialSettings(objectData.material) } : {}),
       ...(objectData.groupId ? { groupId: objectData.groupId } : {}),
       // three 对象必须在**写入 store 的那一刻**就 markRaw：
       // 只在读取处包一层 toRaw() 能修症状，但对象仍会被深度代理，性能问题还在。
@@ -1295,10 +1276,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       shape,
       mass: Number.isFinite(resolvedMass) && resolvedMass > 0 ? resolvedMass : DEFAULT_OBJECT_MASS,
       friction: normalizeUnitInterval(objectData.friction, DEFAULT_OBJECT_FRICTION),
-      restitution: normalizeUnitInterval(
-        objectData.restitution,
-        DEFAULT_OBJECT_RESTITUTION,
-      ),
+      restitution: normalizeUnitInterval(objectData.restitution, DEFAULT_OBJECT_RESTITUTION),
       ...(objectData.halfExtents
         ? {
             halfExtents: {
@@ -1350,9 +1328,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
    */
   const groupMembersOf = (target: SceneObject): string[] => {
     if (!target.groupId) return [target.uuid]
-    return objects.value
-      .filter((item) => item.groupId === target.groupId)
-      .map((item) => item.uuid)
+    return objects.value.filter((item) => item.groupId === target.groupId).map((item) => item.uuid)
   }
 
   /**
@@ -1362,10 +1338,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
    * - `additive`：Ctrl/Cmd/Shift 点击，切换该对象（或其所在组）的选中状态；
    * - 否则单选；若对象属于某个组，自动选中同组全部成员。
    */
-  const setSelectedObject = (
-    uuid: string | null,
-    options: { additive?: boolean } = {},
-  ) => {
+  const setSelectedObject = (uuid: string | null, options: { additive?: boolean } = {}) => {
     if (!uuid) {
       selectedObjectUuids.value = []
       selectedObjectUuid.value = null
@@ -1462,9 +1435,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
 
     pushHistory('取消分组')
     // 用快照遍历：updateObject 会整体替换 objects 数组
-    const members = objects.value.filter(
-      (item) => item.groupId && groupIds.has(item.groupId),
-    )
+    const members = objects.value.filter((item) => item.groupId && groupIds.has(item.groupId))
     members.forEach((item) => updateObject(item.uuid, { groupId: undefined }))
     return true
   }
@@ -1558,6 +1529,90 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     return true
   }
 
+  /**
+   * 应用单个对象的属性补丁，并同步 three 对象与物理事件。
+   *
+   * 抽出来给「单个更新」和「批量更新」共用：拖拽一次会改多个对象，
+   * 批量路径只替换一次数组、只触发一轮 Vue 更新。
+   */
+  const applyObjectUpdate = (
+    object: SceneObject,
+    properties: Partial<SceneObject>,
+  ): SceneObject => {
+    const updated: SceneObject = { ...object, ...properties }
+    const { position, rotation, scale, visible } = properties
+    const threeObject = updated.threeObject
+    if (position && threeObject) {
+      threeObject.position.set(position.x, position.y, position.z)
+    }
+    if (rotation && threeObject) {
+      threeObject.rotation.set(rotation.x, rotation.y, rotation.z)
+    }
+    if (scale && threeObject) {
+      threeObject.scale.set(scale.x, scale.y, scale.z)
+    }
+    if (visible !== undefined && threeObject) {
+      threeObject.visible = visible
+    }
+
+    // 通知物理引擎：刚体与碰撞体必须跟着变。
+    // 物理同步是「刚体 → mesh」的绝对覆盖，只改 mesh 的话下一帧就被弹回原位，
+    // 缩放更是压根到不了碰撞体。物理引擎没起来时没人监听，这里是安全的空操作。
+    if (position || rotation || scale) {
+      const transformEvent = new CustomEvent('update-transform', {
+        detail: { uuid: object.uuid, transform: { position, rotation, scale } },
+      })
+      window.dispatchEvent(transformEvent)
+    }
+
+    // 物理参数（质量 / 摩擦 / 弹性 / 刚体类型）同理：真值在 Rapier 的
+    // 刚体与碰撞体上，store 只负责把用户的修改转交给物理世界的所有者。
+    if (properties.physics) {
+      window.dispatchEvent(
+        new CustomEvent('update-physics', {
+          detail: { uuid: object.uuid, physics: updated.physics },
+        }),
+      )
+    }
+
+    // 颜色与材质参数：mesh 的 MeshStandardMaterial 归 useSceneEditor 实际改写，
+    // store 只负责把「用户改了表面」转交出去。颜色与材质合并成一次事件，
+    // 避免预设应用时先改色后改参数导致中间态闪一下。
+    if (properties.color !== undefined || properties.material !== undefined) {
+      window.dispatchEvent(
+        new CustomEvent('update-material', {
+          detail: {
+            uuid: object.uuid,
+            ...(properties.color !== undefined ? { color: updated.color } : {}),
+            ...(properties.material !== undefined ? { material: updated.material } : {}),
+          },
+        }),
+      )
+    }
+
+    return updated
+  }
+
+  /**
+   * 批量更新对象属性（拖拽多选、组变换用）。
+   *
+   * ⚠️ 不要循环调用 `updateObject`：每次都会复制整份 objects 数组并触发
+   * 一整轮 Vue 更新，N 个对象就是 N 倍开销。这里只替换一次数组。
+   */
+  const updateObjects = (updates: Array<{ uuid: string; properties: Partial<SceneObject> }>) => {
+    if (updates.length === 0) return
+    const byUuid = new Map<string, Partial<SceneObject>>()
+    for (const update of updates) byUuid.set(update.uuid, update.properties)
+
+    let changed = false
+    const next = objects.value.map((obj) => {
+      const properties = byUuid.get(obj.uuid)
+      if (!properties) return obj
+      changed = true
+      return applyObjectUpdate(obj, properties)
+    })
+    if (changed) objects.value = next
+  }
 
   /**
    * 更新对象属性（用户编辑路径）。
@@ -1571,65 +1626,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
    * `syncPhysicsToObjects`）——位置的真值始终是 Rapier 刚体。
    */
   const updateObject = (uuid: string, properties: Partial<SceneObject>) => {
-    const index = objects.value.findIndex((obj) => obj.uuid === uuid)
-    if (index !== -1) {
-      // 更新基础属性。
-      // shallowRef 不追踪原地修改，只能替换数组；这里用 map 换掉目标元素，
-      // 元素身份变化与改造前 `objects[index] = {...}` 的行为一致。
-      const updated: SceneObject = { ...objects.value[index], ...properties }
-      objects.value = objects.value.map((obj, i) => (i === index ? updated : obj))
-
-      // 如果更新了位置/旋转/缩放，同步到threeObject
-      const { position, rotation, scale, visible } = properties
-      const threeObject = updated.threeObject
-      if (position && threeObject) {
-        threeObject.position.set(position.x, position.y, position.z)
-      }
-      if (rotation && threeObject) {
-        threeObject.rotation.set(rotation.x, rotation.y, rotation.z)
-      }
-      if (scale && threeObject) {
-        threeObject.scale.set(scale.x, scale.y, scale.z)
-      }
-      if (visible !== undefined && threeObject) {
-        threeObject.visible = visible
-      }
-
-      // 通知物理引擎：刚体与碰撞体必须跟着变。
-      // 物理同步是「刚体 → mesh」的绝对覆盖，只改 mesh 的话下一帧就被弹回原位，
-      // 缩放更是压根到不了碰撞体。物理引擎没起来时没人监听，这里是安全的空操作。
-      if (position || rotation || scale) {
-        const transformEvent = new CustomEvent('update-transform', {
-          detail: { uuid, transform: { position, rotation, scale } },
-        })
-        window.dispatchEvent(transformEvent)
-      }
-
-      // 物理参数（质量 / 摩擦 / 弹性 / 刚体类型）同理：真值在 Rapier 的
-      // 刚体与碰撞体上，store 只负责把用户的修改转交给物理世界的所有者。
-      if (properties.physics) {
-        window.dispatchEvent(
-          new CustomEvent('update-physics', {
-            detail: { uuid, physics: updated.physics },
-          }),
-        )
-      }
-
-      // 颜色与材质参数：mesh 的 MeshStandardMaterial 归 useSceneEditor 实际改写，
-      // store 只负责把「用户改了表面」转交出去。颜色与材质合并成一次事件，
-      // 避免预设应用时先改色后改参数导致中间态闪一下。
-      if (properties.color !== undefined || properties.material !== undefined) {
-        window.dispatchEvent(
-          new CustomEvent('update-material', {
-            detail: {
-              uuid,
-              ...(properties.color !== undefined ? { color: updated.color } : {}),
-              ...(properties.material !== undefined ? { material: updated.material } : {}),
-            },
-          }),
-        )
-      }
-    }
+    updateObjects([{ uuid, properties }])
   }
   /**
    * 召回掉出场地的物体：把 y 低于阈值的物体放回它的初始变换。
@@ -1821,6 +1818,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     removeSelectedObject,
     removeSelectedObjects,
     updateObject,
+    updateObjects,
     updateRendererSize,
     getScreenshot,
 

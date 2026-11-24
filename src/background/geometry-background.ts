@@ -49,12 +49,7 @@ export function mountGeometryBackground(canvas: HTMLCanvasElement): GeometryBack
   scene.background = null // 透明：缎面渐变（含顶部暖金微光）从 CSS 透出打底
   const fog = new THREE.Fog(0x101013, 22, 62)
 
-  const camera = new THREE.PerspectiveCamera(
-    62,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    120,
-  )
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 120)
   camera.position.set(0, 0, 4)
 
   const disposables: Array<{ dispose: () => void }> = []
@@ -230,6 +225,9 @@ export function mountGeometryBackground(canvas: HTMLCanvasElement): GeometryBack
       disposables.forEach((item) => item.dispose())
       rayGeo.dispose()
       renderer.dispose()
+      // dispose 不会立刻归还 WebGL 上下文：进入仿真/编辑器前必须马上腾出来，
+      // 否则低端 GPU / 双显卡切换时会和主视口抢上下文，表现为初始化变慢。
+      renderer.forceContextLoss?.()
       scene.clear()
     },
   }
