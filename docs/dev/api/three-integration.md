@@ -15,7 +15,7 @@
 | `cleanupEditor` | `(callStoreCleanup?: boolean) => void` | 解除事件、销毁刚体与渲染器；默认同时调用仓库的 `cleanup()` |
 | `addCube` | `() => boolean` | 创建一个 1×1×1 的立方体网格并附加动态刚体 |
 | `addSphere` | `() => boolean` | 创建一个半径 0.5 的球体网格并附加动态刚体 |
-| `importModel` | `(modelId: string) => Promise<boolean>` | 按模型 ID 从模型库取记录、加载模型，并用包围盒近似生成碰撞体 |
+| `importModel` | `(modelId: string) => Promise<boolean>` | 按模型 ID 从模型库取记录、加载模型，并烘焙凸包 / 网格碰撞几何 |
 | `updatePhysics` | `() => void` | 推进一帧物理并把刚体状态同步回 Three.js 对象 |
 | `getIsSceneInitialized` | `() => boolean` | 返回场景是否已完成初始化 |
 | `onInitSuccess` | `Ref<() => void>` | 初始化成功回调，可直接赋值覆盖 |

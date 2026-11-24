@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Path, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -71,12 +71,16 @@ def create_render(
     payload: RenderCreateRequest,
     background_tasks: BackgroundTasks,
     session: Session = Depends(get_session),
+    x_owner_token: str | None = Header(default=None, alias="X-Owner-Token"),
 ) -> RenderJobAccepted:
     """提交任务并排队。
 
     先落库再排队：后台任务拿到 jobId 时，行必须已经在。
     前置检查（场景 / 环境）在落库前做完——不能收下一个注定跑不动的任务，
     也不能假装提交成功。
+
+    场景引用了上传模型时，``X-Owner-Token`` 必须能对上文件归属；
+    内置模型不需要这个头（脚本化提交保持原样）。
     """
     render_service.validate_scene(payload.scene)
     render_service.check_environment()
@@ -98,12 +102,27 @@ def create_render(
         )
 
     job_id = uuid.uuid4().hex
+
+    # 上传模型在提交时就复制进任务目录：渲染跑在另一条后台进程里，
+    # 不能假设用户的原文件还在，也不能把 owner token 交给录制器。
+    resolved_models = render_service.resolve_scene_models(session, payload.scene, x_owner_token)
+    try:
+        staged_models = render_service.stage_scene_models(job_id, resolved_models)
+    except OSError as exc:
+        raise ApiError(
+            status_code=500,
+            code=render_service.MODEL_UNAVAILABLE,
+            message=f"上传模型复制失败：{exc}",
+            detail=str(exc),
+        ) from exc
+
     job = render_service.create_job(
         session,
         job_id=job_id,
         label=payload.label,
         scene=payload.scene,
         actions=[action.model_dump(by_alias=True, exclude_none=True) for action in payload.actions],
+        models=staged_models,
         frames=payload.frames,
         fps=payload.fps,
         width=payload.width,

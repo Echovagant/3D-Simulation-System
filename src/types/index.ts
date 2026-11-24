@@ -29,6 +29,10 @@ interface PhysicsData {
   halfExtents?: { x: number; y: number; z: number }
   /** 模型凸包顶点（基准坐标，扁平 xyz）；用于跨层一致的非盒状碰撞 */
   convexPoints?: number[]
+  /** 模型三角网格顶点（基准坐标，扁平 xyz）；静态模型用它做精确碰撞 */
+  meshVertices?: number[]
+  /** 模型三角网格索引（每三个一组）；与 meshVertices 成对出现 */
+  meshIndices?: number[]
   radius?: number
   height?: number
   // 自定义物理系统属性
@@ -123,6 +127,12 @@ export interface SceneDocumentObject {
      * 有它时实验室/渲染页/后端都用凸包碰撞，而不是盒状近似。
      */
     convexPoints?: number[]
+    /**
+     * 模型三角网格（基准坐标）。静态模型用它做网格级碰撞；
+     * 动态/运动学仍用凸包——Rapier 的 trimesh 不适合动态体。
+     */
+    meshVertices?: number[]
+    meshIndices?: number[]
   }
 }
 

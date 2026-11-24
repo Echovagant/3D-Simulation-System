@@ -1515,14 +1515,24 @@ const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => 
   const size = box.getSize(new THREE.Vector3())
   const convexPoints = objData.physics?.convexPoints
   const useConvex = Array.isArray(convexPoints) && convexPoints.length >= 12
+  const meshVertices = objData.physics?.meshVertices
+  const meshIndices = objData.physics?.meshIndices
+  const hasMesh =
+    Array.isArray(meshVertices) &&
+    Array.isArray(meshIndices) &&
+    meshVertices.length >= 9 &&
+    meshIndices.length >= 3
   model.userData = {
     isPhysicsObject: true,
     physics: {
       type: objData.physics?.type ?? 'dynamic',
-      shape: useConvex ? 'convex' : 'box',
-      ...(useConvex
-        ? { convexPoints }
-        : { halfExtents: { x: size.x * 0.5, y: size.y * 0.5, z: size.z * 0.5 } }),
+      // mesh 只对静态模型生效；动态会由 usePhysics 退回凸包
+      shape: hasMesh ? 'mesh' : useConvex ? 'convex' : 'box',
+      ...(hasMesh ? { meshVertices, meshIndices } : {}),
+      ...(useConvex ? { convexPoints } : {}),
+      ...(!hasMesh && !useConvex
+        ? { halfExtents: { x: size.x * 0.5, y: size.y * 0.5, z: size.z * 0.5 } }
+        : {}),
       mass: objData.physics?.mass ?? 1,
       friction: objData.physics?.friction ?? 0.5,
       restitution: objData.physics?.restitution ?? 0.2,

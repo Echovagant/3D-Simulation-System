@@ -323,46 +323,88 @@ export function usePhysics(): PhysicsInstance {
     // 记下这个刚体属于哪个世界：remove 时比对引用，旧世界的句柄一律跳过
     physicsData.world = world.value
 
-    let shape: RapierModule.ColliderDesc
-    switch (physicsData.shape || 'box') {
-      case 'box':
-        const boxHalfExtents = physicsData.halfExtents || {
-          x: object.scale.x * 0.5,
-          y: object.scale.y * 0.5,
-          z: object.scale.z * 0.5,
+    const isStatic = physicsData.type === 'static' || physicsData.mass === 0
+    const sx = Math.abs(object.scale.x) || 1
+    const sy = Math.abs(object.scale.y) || 1
+    const sz = Math.abs(object.scale.z) || 1
+
+    let shape: RapierModule.ColliderDesc | null = null
+    // 静态模型优先网格级碰撞：凹模型（拱门、地形）用凸包会把洞填实。
+    // 动态/运动学不用 trimesh——Rapier 对动态三角网格的接触求解不可靠。
+    if (isStatic) {
+      const meshVertices = physicsData.meshVertices
+      const meshIndices = physicsData.meshIndices
+      if (
+        Array.isArray(meshVertices) &&
+        Array.isArray(meshIndices) &&
+        meshVertices.length >= 9 &&
+        meshVertices.length % 3 === 0 &&
+        meshIndices.length >= 3 &&
+        meshIndices.length % 3 === 0
+      ) {
+        const scaled = new Float32Array(meshVertices.length)
+        for (let i = 0; i < meshVertices.length; i += 3) {
+          scaled[i] = meshVertices[i] * sx
+          scaled[i + 1] = meshVertices[i + 1] * sy
+          scaled[i + 2] = meshVertices[i + 2] * sz
         }
-        shape = engine.ColliderDesc.cuboid(boxHalfExtents.x, boxHalfExtents.y, boxHalfExtents.z)
-        break
-      case 'sphere':
-        const radius = physicsData.radius || object.scale.x * 0.5
-        shape = engine.ColliderDesc.ball(radius)
-        break
-      case 'cylinder':
-        const radiusCyl = physicsData.radius || object.scale.x * 0.5
-        const heightCyl = physicsData.height || object.scale.y
-        shape = engine.ColliderDesc.cylinder(heightCyl * 0.5, radiusCyl)
-        break
-      case 'convex':
-      case 'ramp': {
-        // 楔形等凸体：基准顶点逐轴乘缩放后建凸包。
-        // 凸包比 trimesh 更适合可能动态的斜坡，且与编辑器/渲染页同一份数据。
-        const base = physicsData.convexPoints ?? WEDGE_VERTICES
-        const sx = Math.abs(object.scale.x) || 1
-        const sy = Math.abs(object.scale.y) || 1
-        const sz = Math.abs(object.scale.z) || 1
-        const points = new Float32Array(base.length)
-        for (let i = 0; i < base.length; i += 3) {
-          points[i] = base[i] * sx
-          points[i + 1] = base[i + 1] * sy
-          points[i + 2] = base[i + 2] * sz
+        try {
+          shape = engine.ColliderDesc.trimesh(scaled, new Uint32Array(meshIndices))
+        } catch {
+          // 退化网格：继续走下面的凸包/包围盒分支
+          shape = null
         }
-        shape =
-          engine.ColliderDesc.convexHull(points) ??
-          engine.ColliderDesc.cuboid(sx * 0.5, sy * 0.5, sz * 0.5)
-        break
       }
-      default:
-        shape = engine.ColliderDesc.cuboid(0.5, 0.5, 0.5)
+    }
+
+    if (!shape) {
+      switch (physicsData.shape || 'box') {
+        case 'box':
+          const boxHalfExtents = physicsData.halfExtents || {
+            x: object.scale.x * 0.5,
+            y: object.scale.y * 0.5,
+            z: object.scale.z * 0.5,
+          }
+          shape = engine.ColliderDesc.cuboid(boxHalfExtents.x, boxHalfExtents.y, boxHalfExtents.z)
+          break
+        case 'sphere':
+          const radius = physicsData.radius || object.scale.x * 0.5
+          shape = engine.ColliderDesc.ball(radius)
+          break
+        case 'cylinder':
+          const radiusCyl = physicsData.radius || object.scale.x * 0.5
+          const heightCyl = physicsData.height || object.scale.y
+          shape = engine.ColliderDesc.cylinder(heightCyl * 0.5, radiusCyl)
+          break
+        case 'convex':
+        case 'ramp':
+        case 'mesh': {
+          // 凸体：基准顶点逐轴乘缩放后建凸包。
+          // mesh 走到这里是「非静态」或网格不可用：退回凸包/包围盒，
+          // 绝不能用 0.5 立方体兜底——那会让模型碰撞缩成一个小方块。
+          const base =
+            physicsData.shape === 'ramp'
+              ? (physicsData.convexPoints ?? WEDGE_VERTICES)
+              : physicsData.convexPoints
+          if (!base || base.length < 12) {
+            const half = physicsData.halfExtents ?? { x: sx * 0.5, y: sy * 0.5, z: sz * 0.5 }
+            shape = engine.ColliderDesc.cuboid(half.x, half.y, half.z)
+            break
+          }
+          const points = new Float32Array(base.length)
+          for (let i = 0; i < base.length; i += 3) {
+            points[i] = base[i] * sx
+            points[i + 1] = base[i + 1] * sy
+            points[i + 2] = base[i + 2] * sz
+          }
+          shape =
+            engine.ColliderDesc.convexHull(points) ??
+            engine.ColliderDesc.cuboid(sx * 0.5, sy * 0.5, sz * 0.5)
+          break
+        }
+        default:
+          shape = engine.ColliderDesc.cuboid(0.5, 0.5, 0.5)
+      }
     }
 
     // 不能写 `||`：0 是合法的摩擦/弹性（无摩擦冰面、完全非弹性），
@@ -374,7 +416,6 @@ export function usePhysics(): PhysicsInstance {
       typeof physicsData.restitution === 'number' ? physicsData.restitution : 0.2,
     )
 
-    const isStatic = physicsData.type === 'static' || physicsData.mass === 0
     let rigidBodyDesc: RapierModule.RigidBodyDesc
     if (isStatic) {
       rigidBodyDesc = engine.RigidBodyDesc.fixed()

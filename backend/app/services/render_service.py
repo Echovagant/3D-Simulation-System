@@ -32,7 +32,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import RenderJob, utcnow
+from app.models import ModelUpload, RenderJob, utcnow
+from app.services import model_files
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ FFMPEG_UNAVAILABLE = "render_ffmpeg_unavailable"
 RENDER_FAILED = "render_failed"
 NOT_READY = "render_not_ready"
 NOT_FOUND = "render_not_found"
+MODEL_UNAVAILABLE = "render_model_unavailable"
 
 # 可渲染的物体类型。渲染页（src/render/renderPage.ts + render/main.ts）支持
 # cube / sphere / ramp / model；model 由入口页用 GLTFLoader 加载内置模型库。
@@ -231,6 +233,98 @@ def validate_scene(scene: Mapping[str, Any]) -> None:
         )
 
 
+def scene_model_ids(scene: Mapping[str, Any]) -> list[str]:
+    """场景里引用到的模型 id（去重，保持首次出现顺序）。"""
+    objects = scene.get("objects")
+    if not isinstance(objects, list):
+        return []
+    seen: set[str] = set()
+    ids: list[str] = []
+    for obj in objects:
+        if not isinstance(obj, Mapping) or str(obj.get("type", "")) != "model":
+            continue
+        model_id = obj.get("modelId")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        ids.append(model_id)
+    return ids
+
+
+def resolve_scene_models(
+    session: Session, scene: Mapping[str, Any], owner_token: str | None
+) -> list[dict[str, str]]:
+    """把场景里的上传模型解析成可复制的文件清单。
+
+    内置模型不在 ``model_uploads`` 表里：查不到就当内置，交给渲染页的静态目录。
+    查得到就必须是当前 owner 的文件——越权与不存在统一按「不可用」处理，
+    不泄露别的 owner 有什么。没有 owner 头却引用了上传模型 → 401。
+    """
+    ids = scene_model_ids(scene)
+    if not ids:
+        return []
+
+    rows = session.scalars(select(ModelUpload).where(ModelUpload.public_id.in_(ids))).all()
+    if not rows:
+        return []
+
+    token = (owner_token or "").strip()
+    if not token:
+        raise ApiError(
+            status_code=401,
+            code="owner_token_required",
+            message=(
+                "场景引用了上传模型，提交渲染需要 X-Owner-Token —— "
+                "前端会自动带上；命令行调用时请补上同一个 owner 头。"
+            ),
+        )
+
+    owner_hash = model_files.owner_hash_of(token)
+    by_id = {row.public_id: row for row in rows}
+    resolved: list[dict[str, str]] = []
+    for model_id in ids:
+        row = by_id.get(model_id)
+        if row is None:
+            # 内置模型：渲染页的静态目录负责加载
+            continue
+        if row.owner_hash != owner_hash:
+            raise ApiError(
+                status_code=422,
+                code=MODEL_UNAVAILABLE,
+                message=f"模型不可用（不存在或不属于当前 owner）：{model_id}",
+            )
+        path = model_files.model_file_path(row.owner_hash, row.public_id, row.format)
+        if not path.is_file():
+            raise ApiError(
+                status_code=422,
+                code=MODEL_UNAVAILABLE,
+                message=f"模型文件不在磁盘上：{model_id}（{row.format}）",
+            )
+        resolved.append({"id": model_id, "source": str(path), "format": row.format.lower()})
+    return resolved
+
+
+def stage_scene_models(job_id: str, entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    """把上传模型复制进任务目录，返回录制器可用的清单。
+
+    复制发生在建任务时：用户随后删掉模型，已排队的渲染仍能跑完。
+    """
+    if not entries:
+        return []
+    target_dir = output_dir() / job_id / "models"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    staged: list[dict[str, str]] = []
+    for entry in entries:
+        model_id = entry["id"]
+        fmt = entry["format"]
+        target = target_dir / f"{model_id}.{fmt}"
+        shutil.copyfile(entry["source"], target)
+        staged.append({"id": model_id, "path": str(target), "format": fmt})
+    return staged
+
+
 # --------------------------------------------------------------------------
 # 落库
 # --------------------------------------------------------------------------
@@ -243,6 +337,7 @@ def create_job(
     label: str | None,
     scene: Mapping[str, Any],
     actions: list[dict[str, Any]],
+    models: list[dict[str, str]],
     frames: int,
     fps: int,
     width: int,
@@ -259,6 +354,7 @@ def create_job(
         label=label,
         scene=dict(scene),
         actions=list(actions),
+        models=list(models),
         frames=frames,
         fps=fps,
         width=width,
@@ -449,6 +545,7 @@ def build_recorder_payload(job: RenderJob) -> dict[str, Any]:
     return {
         "scene": job.scene,
         "actions": job.actions,
+        "models": job.models,
         "frames": job.frames,
         "fps": job.fps,
         "width": job.width,

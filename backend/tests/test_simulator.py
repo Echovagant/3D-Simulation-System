@@ -210,6 +210,138 @@ def test_model_uses_convex_points_when_present():
     assert entry["finalPosition"]["y"] > -0.05
 
 
+# 一个没有底/顶的开盒：静态模型如果真按网格碰撞，球会从中间落到地面；
+# 若误用凸包，凸包会把整只盒子填实，球会停在盒顶。
+OPEN_BOX_VERTICES = [
+    -1,
+    0,
+    -1,
+    1,
+    0,
+    -1,
+    1,
+    0,
+    1,
+    -1,
+    0,
+    1,
+    -1,
+    2,
+    -1,
+    1,
+    2,
+    -1,
+    1,
+    2,
+    1,
+    -1,
+    2,
+    1,
+]
+OPEN_BOX_INDICES = [
+    0,
+    1,
+    5,
+    0,
+    5,
+    4,
+    1,
+    2,
+    6,
+    1,
+    6,
+    5,
+    2,
+    3,
+    7,
+    2,
+    7,
+    6,
+    3,
+    0,
+    4,
+    3,
+    4,
+    7,
+]
+FULL_BOX_CONVEX_POINTS = [
+    -1,
+    0,
+    -1,
+    1,
+    0,
+    -1,
+    1,
+    0,
+    1,
+    -1,
+    0,
+    1,
+    -1,
+    2,
+    -1,
+    1,
+    2,
+    -1,
+    1,
+    2,
+    1,
+    -1,
+    2,
+    1,
+]
+
+
+def test_static_model_uses_mesh_collision_when_present():
+    """静态模型带网格数据时用 trimesh：凹处不会被凸包填实。"""
+    model = _obj(
+        uuid="arch",
+        obj_type="model",
+        y=0.0,
+        physics={
+            "type": "static",
+            "shape": "mesh",
+            "mass": 0,
+            "convexPoints": FULL_BOX_CONVEX_POINTS,
+            "meshVertices": OPEN_BOX_VERTICES,
+            "meshIndices": OPEN_BOX_INDICES,
+        },
+    )
+    ball = _obj(uuid="ball", obj_type="sphere", y=3.0)
+    scene = _scene(model, ball)
+
+    sim = simulator.build_world(scene, simulator.SimulationParams())
+    assert sim.objects[0].skipped is None
+    assert _shape(sim, sim.objects[0]).shape_type == rp.ShapeType.TRIMESH
+
+    run = simulator.run_once(scene, simulator.SimulationParams(steps=180))
+    final_y = next(item for item in run["objects"] if item["uuid"] == "ball")["finalPosition"]["y"]
+    # 穿过开盒落到地面（球心 ≈ 0.5）；用凸包会停在盒顶（≈ 2.5）
+    assert final_y < 1.0
+
+
+def test_dynamic_model_keeps_convex_hull_even_with_mesh_data():
+    """动态模型不用 trimesh：Rapier 对动态三角网格的接触求解不可靠。"""
+    model = _obj(
+        uuid="m1",
+        obj_type="model",
+        y=4.0,
+        physics={
+            "type": "dynamic",
+            "shape": "mesh",
+            "mass": 2,
+            "convexPoints": FULL_BOX_CONVEX_POINTS,
+            "meshVertices": OPEN_BOX_VERTICES,
+            "meshIndices": OPEN_BOX_INDICES,
+        },
+    )
+
+    sim = simulator.build_world(_scene(model), simulator.SimulationParams())
+
+    assert sim.objects[0].skipped is None
+    assert _shape(sim, sim.objects[0]).shape_type == rp.ShapeType.CONVEX_POLYHEDRON
+
+
 def test_model_without_half_extents_is_skipped_with_reason():
     """旧文档里的模型没有包围盒：无法还原碰撞体，跳过并写明原因。"""
     scene = _scene(_obj(uuid="m1", obj_type="model"))

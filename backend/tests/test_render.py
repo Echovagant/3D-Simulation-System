@@ -112,10 +112,54 @@ def fake_recorder(monkeypatch: pytest.MonkeyPatch) -> FakeRecorder:
 
 def _submit(client: TestClient, **overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {"scene": SCENE, "frames": 30, "fps": 24}
+    headers = overrides.pop("headers", None)
     payload.update(overrides)
-    response = client.post("/api/render", json=payload)
+    response = client.post("/api/render", json=payload, headers=headers)
     assert response.status_code == 202, response.text
     return response.json()
+
+
+OWNER_TOKEN = "render-owner-a"
+OTHER_TOKEN = "render-owner-b"
+MODEL_BYTES = b"glTF" + b"\x00" * 16
+
+
+@pytest.fixture
+def model_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """上传模型落盘到临时目录：测试不往真实 backend_data 里写文件。"""
+    monkeypatch.setattr(settings, "model_uploads_output_dir", str(tmp_path / "uploads"))
+    return tmp_path / "uploads"
+
+
+def _upload_model(
+    client: TestClient, *, owner: str = OWNER_TOKEN, filename: str = "demo.glb"
+) -> dict[str, Any]:
+    response = client.post(
+        "/api/models/upload",
+        headers={"X-Owner-Token": owner},
+        files={"file": (filename, MODEL_BYTES, "application/octet-stream")},
+        data={"name": "渲染模型", "category": "props"},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _model_scene(model_id: str) -> dict[str, Any]:
+    return {
+        **SCENE,
+        "objects": [
+            {
+                "uuid": "m1",
+                "type": "model",
+                "modelId": model_id,
+                "name": "模型",
+                "position": {"x": 0, "y": 1, "z": 0},
+                "rotation": {"x": 0, "y": 0, "z": 0},
+                "scale": {"x": 1, "y": 1, "z": 1},
+                "visible": True,
+            }
+        ],
+    }
 
 
 # --------------------------------------------------------------------------
@@ -141,6 +185,7 @@ def test_new_job_starts_as_queued(db_session: None, fake_env: Path):
             label=None,
             scene=SCENE,
             actions=[],
+            models=[],
             frames=180,
             fps=30,
             width=1280,
@@ -266,6 +311,7 @@ def test_video_before_completion_returns_409(client: TestClient, fake_env: Path)
             label=None,
             scene=SCENE,
             actions=[],
+            models=[],
             frames=180,
             fps=30,
             width=1280,
@@ -368,6 +414,75 @@ def test_model_only_scene_is_accepted(
 
     assert body["jobId"]
     assert len(fake_recorder.calls) == 1
+
+
+def test_uploaded_model_is_staged_and_passed_to_recorder(
+    client: TestClient,
+    fake_env: Path,
+    fake_recorder: FakeRecorder,
+    model_storage: Path,
+):
+    """上传模型在提交时就复制进任务目录，录制器拿到可直接提供文件的清单。"""
+    created = _upload_model(client)
+    model_id = created["id"]
+
+    _submit(
+        client,
+        scene=_model_scene(model_id),
+        headers={"X-Owner-Token": OWNER_TOKEN},
+    )
+
+    staged = fake_recorder.payloads[0]["models"]
+    assert len(staged) == 1
+    assert staged[0]["id"] == model_id
+    assert staged[0]["format"] == "glb"
+    path = Path(staged[0]["path"])
+    assert path.is_file()
+    assert path.read_bytes() == MODEL_BYTES
+    # 落在任务目录里：原模型被删也不影响已排队的渲染
+    assert path.parent.name == "models"
+
+
+def test_uploaded_model_without_owner_header_is_rejected(
+    client: TestClient,
+    fake_env: Path,
+    fake_recorder: FakeRecorder,
+    model_storage: Path,
+):
+    created = _upload_model(client)
+
+    response = client.post("/api/render", json={"scene": _model_scene(created["id"])})
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "owner_token_required"
+    assert fake_recorder.calls == []
+
+
+def test_uploaded_model_of_another_owner_is_rejected(
+    client: TestClient,
+    fake_env: Path,
+    fake_recorder: FakeRecorder,
+    model_storage: Path,
+):
+    created = _upload_model(client, owner=OWNER_TOKEN)
+
+    response = client.post(
+        "/api/render",
+        json={"scene": _model_scene(created["id"])},
+        headers={"X-Owner-Token": OTHER_TOKEN},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "render_model_unavailable"
+    assert fake_recorder.calls == []
+
+
+def test_scene_without_models_passes_an_empty_manifest(
+    client: TestClient, fake_env: Path, fake_recorder: FakeRecorder
+):
+    _submit(client)
+
+    assert fake_recorder.payloads[0]["models"] == []
 
 
 def test_ramp_only_scene_is_accepted(

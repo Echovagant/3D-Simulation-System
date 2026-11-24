@@ -90,6 +90,54 @@ describe('模型包围盒', () => {
     expect(bad.ok).toBe(true)
     if (bad.ok) expect(bad.document.objects[0].physics?.convexPoints).toBeUndefined()
   })
+
+  it('模型的网格碰撞数据成对保留，非法索引整份丢弃', () => {
+    const ok = normalizeSceneDocument({
+      ...validDocument,
+      objects: [
+        {
+          ...validDocument.objects[0],
+          type: 'model',
+          modelId: 'model-1',
+          physics: {
+            type: 'static',
+            shape: 'mesh',
+            mass: 0,
+            meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+            meshIndices: [0, 1, 2, 0, 1, 3],
+          },
+        },
+      ],
+    })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.document.objects[0].physics?.meshVertices).toHaveLength(12)
+      expect(ok.document.objects[0].physics?.meshIndices).toEqual([0, 1, 2, 0, 1, 3])
+    }
+
+    const bad = normalizeSceneDocument({
+      ...validDocument,
+      objects: [
+        {
+          ...validDocument.objects[0],
+          type: 'model',
+          modelId: 'model-1',
+          physics: {
+            type: 'static',
+            shape: 'mesh',
+            mass: 0,
+            meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+            meshIndices: [0, 1, 9],
+          },
+        },
+      ],
+    })
+    expect(bad.ok).toBe(true)
+    if (bad.ok) {
+      expect(bad.document.objects[0].physics?.meshVertices).toBeUndefined()
+      expect(bad.document.objects[0].physics?.meshIndices).toBeUndefined()
+    }
+  })
 })
 
 describe('场景文档导入校验', () => {

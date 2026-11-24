@@ -9,6 +9,7 @@
  * 所以失败一律以异常抛给调用方，由界面层判断是「后端不在」还是业务错误。
  */
 import type { SceneDocument } from '@/types'
+import { resolveOwnerToken } from '@/stores/llmStore'
 import { API_BASE, apiRequest } from './client'
 
 /** 任务状态机：queued → rendering → succeeded | failed */
@@ -77,10 +78,15 @@ const jobPath = (jobId: string): string => `${renderPath}/${encodeURIComponent(j
 export const apiUrl = (path: string): string =>
   path.startsWith('http') ? path : `${API_BASE}${path}`
 
-/** 提交渲染任务；后端回 202 与 jobId */
+/** 提交渲染任务；后端回 202 与 jobId
+ *
+ * 带 owner 头：场景可能引用上传模型，后端按这个头校验文件归属。
+ * 内置模型不需要它，带上也无害（值就是本机稳定的软身份）。
+ */
 export const createRenderJob = (payload: RenderJobRequest): Promise<RenderJobCreated> =>
   apiRequest<RenderJobCreated>(renderPath, {
     method: 'POST',
+    headers: { 'X-Owner-Token': resolveOwnerToken() },
     body: JSON.stringify(payload),
   })
 

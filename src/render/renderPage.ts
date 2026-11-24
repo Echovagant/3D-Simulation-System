@@ -111,6 +111,10 @@ declare global {
   interface Window {
     /** 录制器在打开页面前注入的场景 JSON */
     __RENDER_SCENE__?: unknown
+    /** 录制器注入的上传模型清单：id → 可加载地址与格式 */
+    __RENDER_MODELS__?: Record<string, { url: string; format?: string }>
+    /** 渲染页初始化失败的原因，录制器据此快速失败而不是等到超时 */
+    __RENDER_ERROR__?: string
     /** 渲染页暴露给录制器的驱动 API */
     __RENDER__?: RenderApi
   }
@@ -118,6 +122,41 @@ declare global {
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
+
+/** 网格碰撞的导入上限：与编辑器/文档规范化同口径 */
+const MAX_RENDER_MESH_VERTICES = 5000
+const MAX_RENDER_MESH_TRIANGLES = 3000
+
+/** 读模型网格碰撞数据；不是成对、自洽的数组就整份丢弃 */
+const readMeshCollision = (
+  physics: Record<string, unknown>,
+): { vertices: number[]; indices: number[] } | undefined => {
+  if (!Array.isArray(physics.meshVertices) || !Array.isArray(physics.meshIndices)) {
+    return undefined
+  }
+  const vertices: number[] = []
+  for (const value of physics.meshVertices.slice(0, 3 * MAX_RENDER_MESH_VERTICES)) {
+    if (!isFiniteNumber(value)) return undefined
+    vertices.push(value)
+  }
+  if (vertices.length < 9 || vertices.length % 3 !== 0) return undefined
+  const vertexCount = vertices.length / 3
+  const rawIndices = physics.meshIndices.slice(0, 3 * MAX_RENDER_MESH_TRIANGLES)
+  if (rawIndices.length < 3 || rawIndices.length % 3 !== 0) return undefined
+  const indices: number[] = []
+  for (const value of rawIndices) {
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 0 ||
+      value >= vertexCount
+    ) {
+      return undefined
+    }
+    indices.push(value)
+  }
+  return { vertices, indices }
+}
 
 /**
  * 渲染页的场地边长：优先用场景文档里的 `worldSize`，旧文档回落到 10。
@@ -238,6 +277,9 @@ export interface RenderObjectSpec {
   restitution?: number
   /** 模型凸包顶点（基准坐标，扁平 xyz）；有它就不用盒状近似 */
   convexPoints?: number[]
+  /** 模型三角网格（基准坐标）；静态模型用它做网格级碰撞 */
+  meshVertices?: number[]
+  meshIndices?: number[]
   /** 场景文档里显式指定的颜色（十六进制）；没有时按调色板轮换 */
   color?: number
 }
@@ -284,6 +326,7 @@ export const normalizeRenderScene = (raw: unknown): RenderObjectSpec[] => {
     const convexPoints = Array.isArray(physics.convexPoints)
       ? physics.convexPoints.filter((value): value is number => isFiniteNumber(value))
       : undefined
+    const mesh = readMeshCollision(physics)
 
     if (isModel) {
       if (typeof obj.modelId !== 'string') continue
@@ -306,6 +349,7 @@ export const normalizeRenderScene = (raw: unknown): RenderObjectSpec[] => {
         friction,
         restitution,
         ...(convexPoints && convexPoints.length >= 12 ? { convexPoints } : {}),
+        ...(mesh ? { meshVertices: mesh.vertices, meshIndices: mesh.indices } : {}),
         ...(color !== undefined ? { color } : {}),
       })
       continue
@@ -525,7 +569,34 @@ export const createRenderController = (options: RenderControllerOptions): Render
     desc.setTranslation(spec.position.x, spec.position.y, spec.position.z)
     const body = world.createRigidBody(desc)
     let colliderDesc: RapierModule.ColliderDesc | null = null
-    if (spec.convexPoints && spec.convexPoints.length >= 12) {
+    // 静态模型优先网格级碰撞：凹模型用凸包会把洞填实。
+    // 动态/运动学仍用凸包（Rapier 对动态 trimesh 的接触求解不可靠）。
+    if (
+      spec.bodyType === 'fixed' &&
+      spec.meshVertices &&
+      spec.meshIndices &&
+      spec.meshVertices.length >= 9 &&
+      spec.meshIndices.length >= 3
+    ) {
+      const sx = Math.abs(spec.scale.x) || 1
+      const sy = Math.abs(spec.scale.y) || 1
+      const sz = Math.abs(spec.scale.z) || 1
+      const vertices = new Float32Array(spec.meshVertices.length)
+      for (let i = 0; i < spec.meshVertices.length; i += 3) {
+        vertices[i] = spec.meshVertices[i] * sx
+        vertices[i + 1] = spec.meshVertices[i + 1] * sy
+        vertices[i + 2] = spec.meshVertices[i + 2] * sz
+      }
+      try {
+        colliderDesc = rapier.ColliderDesc.trimesh(
+          vertices,
+          new Uint32Array(spec.meshIndices),
+        )
+      } catch {
+        colliderDesc = null
+      }
+    }
+    if (!colliderDesc && spec.convexPoints && spec.convexPoints.length >= 12) {
       const points = new Float32Array(spec.convexPoints.length)
       const sx = Math.abs(spec.scale.x) || 1
       const sy = Math.abs(spec.scale.y) || 1

@@ -233,6 +233,10 @@ class RenderJob(Base):
     label: Mapped[str | None] = mapped_column(String(200), nullable=True)
     scene: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
     actions: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, nullable=False, default=list)
+    # 上传模型的暂存清单：[{id, path, format}]。
+    # 提交任务时就把文件复制进任务目录，录制器按这份清单提供文件；
+    # 用户随后删除原模型不会让已排队的渲染失效。
+    models: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, nullable=False, default=list)
     # 请求的总帧数、帧率与画面尺寸
     frames: Mapped[int] = mapped_column(Integer, nullable=False, default=180)
     fps: Mapped[int] = mapped_column(Integer, nullable=False, default=30)

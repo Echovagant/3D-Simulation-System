@@ -719,6 +719,15 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
             ...(obj.physics.convexPoints && obj.physics.convexPoints.length >= 12
               ? { convexPoints: [...obj.physics.convexPoints] }
               : {}),
+            ...(obj.physics.meshVertices &&
+            obj.physics.meshIndices &&
+            obj.physics.meshVertices.length >= 9 &&
+            obj.physics.meshIndices.length >= 3
+              ? {
+                  meshVertices: [...obj.physics.meshVertices],
+                  meshIndices: [...obj.physics.meshIndices],
+                }
+              : {}),
           }
         : undefined,
     }
@@ -1241,6 +1250,10 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
       halfExtents?: { x: number; y: number; z: number }
       /** 模型凸包顶点（基准坐标，扁平 xyz） */
       convexPoints?: number[]
+      /** 模型三角网格顶点（基准坐标）；静态模型用它做精确碰撞 */
+      meshVertices?: number[]
+      /** 模型三角网格索引；与 meshVertices 成对出现 */
+      meshIndices?: number[]
       threeObject?: THREE.Object3D
       modelId?: string
       /** 逻辑分组 id；缺省表示未分组 */
@@ -1297,6 +1310,12 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
         : {}),
       ...(objectData.convexPoints && objectData.convexPoints.length >= 12
         ? { convexPoints: objectData.convexPoints }
+        : {}),
+      ...(objectData.meshVertices &&
+      objectData.meshIndices &&
+      objectData.meshVertices.length >= 9 &&
+      objectData.meshIndices.length >= 3
+        ? { meshVertices: objectData.meshVertices, meshIndices: objectData.meshIndices }
         : {}),
     }
 

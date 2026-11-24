@@ -82,6 +82,46 @@
 - `POST /api/simulations`：label、scene*、params、sweep、sweeps、seeds、randomization
 - `POST /api/telemetry`：events*
 
+## 请求头
+
+`*` 表示必填请求头；没有列出的端点不需要自定义请求头。
+
+- `POST /api/gym/evaluations`：X-Owner-Token
+- `GET /api/gym/evaluations/{jobId}`：X-Owner-Token
+- `POST /api/gym/evaluations/{jobId}/cancel`：X-Owner-Token
+- `GET /api/gym/evaluations/{jobId}/results`：X-Owner-Token
+- `GET /api/gym/sessions`：X-Owner-Token
+- `POST /api/gym/sessions`：X-Owner-Token
+- `DELETE /api/gym/sessions/{sessionId}`：X-Owner-Token
+- `GET /api/gym/sessions/{sessionId}/logs`：X-Owner-Token
+- `POST /api/gym/sessions/{sessionId}/reset`：X-Owner-Token
+- `POST /api/gym/sessions/{sessionId}/step`：X-Owner-Token
+- `GET /api/knowledge/entries`：X-Owner-Token
+- `POST /api/knowledge/entries`：X-Owner-Token
+- `DELETE /api/knowledge/entries/{entryId}`：X-Owner-Token
+- `POST /api/llm/complete`：X-Owner-Token
+- `GET /api/llm/keys`：X-Owner-Token
+- `POST /api/llm/keys`：X-Owner-Token
+- `DELETE /api/llm/keys/{providerId}`：X-Owner-Token
+- `GET /api/llm/quota`：X-Owner-Token
+- `GET /api/memory`：X-Owner-Token
+- `POST /api/memory`：X-Owner-Token
+- `DELETE /api/memory/{memoryId}`：X-Owner-Token
+- `POST /api/memory/consolidate`：X-Owner-Token
+- `GET /api/model3d/cloud/jobs`：X-Owner-Token
+- `POST /api/model3d/cloud/jobs`：X-Owner-Token
+- `GET /api/model3d/cloud/jobs/{jobId}`：X-Owner-Token
+- `GET /api/model3d/cloud/jobs/{jobId}/model.glb`：X-Owner-Token
+- `GET /api/model3d/keys`：X-Owner-Token
+- `POST /api/model3d/keys`：X-Owner-Token
+- `DELETE /api/model3d/keys/{providerId}`：X-Owner-Token
+- `GET /api/model3d/providers`：X-Owner-Token
+- `GET /api/models`：X-Owner-Token
+- `DELETE /api/models/{publicId}`：X-Owner-Token
+- `GET /api/models/{publicId}/file`：X-Owner-Token
+- `POST /api/models/upload`：X-Owner-Token
+- `POST /api/render`：X-Owner-Token
+
 ## 响应字段（顶层对象）
 
 `*` 表示必填字段；只列顶层字段，数组响应与无 body 的端点不列。

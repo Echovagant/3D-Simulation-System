@@ -86,6 +86,51 @@ describe('usePhysics —— 地面可配置、固定刚体落在真实位置', (
     expect(ramp.userData.physics.collider).toBeTruthy()
   })
 
+  it('静态模型用三角网格：球会从开盒中间穿过去', async () => {
+    const physics = mountPhysics()
+    const scene = new THREE.Scene()
+
+    // 没有底/顶的开盒：网格碰撞会让球穿过去；凸包会把盒子填实
+    const openBoxVertices = [
+      -1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1,
+      -1, 2, -1, 1, 2, -1, 1, 2, 1, -1, 2, 1,
+    ]
+    const openBoxIndices = [
+      0, 1, 5, 0, 5, 4,
+      1, 2, 6, 1, 6, 5,
+      2, 3, 7, 2, 7, 6,
+      3, 0, 4, 3, 4, 7,
+    ]
+    const arch = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0x475569 }),
+    )
+    arch.position.set(0, 0, 0)
+    arch.userData.physics = {
+      type: 'static',
+      shape: 'mesh',
+      mass: 0,
+      friction: 0.5,
+      restitution: 0.2,
+      meshVertices: openBoxVertices,
+      meshIndices: openBoxIndices,
+      convexPoints: openBoxVertices,
+    }
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(0.5),
+      new THREE.MeshStandardMaterial({ color: 0x4f9dff }),
+    )
+    ball.position.set(0, 3, 0)
+    ball.userData.physics = { type: 'dynamic', shape: 'sphere', mass: 1 }
+    scene.add(arch, ball)
+
+    await physics.initPhysics(scene)
+    for (let i = 0; i < 180; i++) physics.stepPhysics(1 / 60)
+
+    // 落到地面（球心 ≈ 0.5）；用凸包会停在盒顶（≈ 2.5）
+    expect(ball.position.y).toBeLessThan(1)
+  })
+
   it('逐物体摩擦/弹性为 0 时不会被默认值吞掉', async () => {
     const physics = mountPhysics()
     const scene = new THREE.Scene()

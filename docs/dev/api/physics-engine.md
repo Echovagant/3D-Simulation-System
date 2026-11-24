@@ -94,7 +94,7 @@ AI 演武场因此没有用全局投影查询，而是**逐碰撞体**调用 `co
 - 删除物体时，仓库派发 `remove-rigidbody` 自定义事件；`useSceneEditor` 监听该事件，调用 `physicsWorld.removeRigidBody` 并把映射表中的条目删除。
 - `syncPhysicsToObjects()` 每次推进后遍历仓库的 `objects`，用 `rigidBody.translation()` 与 `rigidBody.rotation()` 更新 `threeObject` 的位置与四元数。
 
-刚体碰撞体的近似方式在导入模型时比较粗略：取模型的包围盒尺寸的一半作为 `cuboid` 的半长。
+导入模型时会烘焙碰撞几何：凸包顶点写进场景文档，静态模型另外保留三角网格。编辑器预览与动态刚体用凸包（可安全切换动态），实验室 / 渲染页 / 批量仿真的静态模型用网格级碰撞。
 
 > 当前没有提供按 `uuid` 直接移除刚体的公开方法；删除只能通过删除场景对象间接触发。
 

@@ -69,6 +69,18 @@ const responseFields = (spec, op) => {
   )
 }
 
+/**
+ * 取自定义请求头（Header 参数）。
+ *
+ * owner 归属、配额这类信息走请求头而不是 body：它们在 OpenAPI 里是
+ * `in: header` 参数，契约文档必须能看到，否则「哪个端点要带 X-Owner-Token」
+ * 只能靠读代码。
+ */
+const headerParams = (op) =>
+  (Array.isArray(op.parameters) ? op.parameters : [])
+    .filter((param) => param && param.in === 'header')
+    .map((param) => (param.required ? `${param.name}*` : param.name))
+
 /** 规格里有几个端点（路径 × 方法）。路径数与端点数不是一回事，别混用。 */
 export const countEndpoints = (spec) => {
   let count = 0
@@ -95,6 +107,7 @@ export const renderContract = (spec) => {
         summary: describe(op),
         fields: requestFields(spec, op),
         response: responseFields(spec, op),
+        headers: headerParams(op),
       })
     }
   }
@@ -123,6 +136,15 @@ export const renderContract = (spec) => {
       .filter((r) => r.fields && r.fields.length > 0)
       .map((r) => `- \`${r.method} ${r.path}\`：${r.fields.join('、')}`),
     ...(rows.some((r) => r.fields && r.fields.length > 0) ? [] : ['- 无 JSON 请求体']),
+    '',
+    '## 请求头',
+    '',
+    '`*` 表示必填请求头；没有列出的端点不需要自定义请求头。',
+    '',
+    ...rows
+      .filter((r) => r.headers && r.headers.length > 0)
+      .map((r) => `- \`${r.method} ${r.path}\`：${r.headers.join('、')}`),
+    ...(rows.some((r) => r.headers && r.headers.length > 0) ? [] : ['- 无自定义请求头']),
     '',
     '## 响应字段（顶层对象）',
     '',

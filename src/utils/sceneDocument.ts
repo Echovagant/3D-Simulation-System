@@ -18,6 +18,46 @@ const SUPPORTED_TYPES = new Set(['cube', 'sphere', 'ramp', 'model'])
 const PHYSICS_TYPES = new Set(['static', 'dynamic', 'kinematic'])
 const PHYSICS_SHAPES = new Set(['box', 'sphere', 'cylinder', 'capsule', 'mesh'])
 const MAX_OBJECTS = 500
+/** 网格碰撞的导入上限：与编辑器烘焙预算同口径（见 utils/modelCollision.ts） */
+const MAX_MESH_VERTICES = 5000
+const MAX_MESH_TRIANGLES = 3000
+
+/**
+ * 读模型的网格碰撞数据。
+ *
+ * 顶点与索引必须成对且自洽：索引越界、长度不是 3 的倍数、超过预算，
+ * 一律整份丢弃——半份网格比没有更危险（看起来有碰撞，实际漏面）。
+ */
+const readMeshCollision = (
+  rawPhysics: Record<string, unknown>,
+): { vertices: number[]; indices: number[] } | null => {
+  if (!Array.isArray(rawPhysics.meshVertices) || !Array.isArray(rawPhysics.meshIndices)) {
+    return null
+  }
+  const vertices: number[] = []
+  for (const value of rawPhysics.meshVertices.slice(0, 3 * MAX_MESH_VERTICES)) {
+    if (!isFiniteNumber(value)) return null
+    vertices.push(value)
+  }
+  if (vertices.length < 9 || vertices.length % 3 !== 0) return null
+
+  const vertexCount = vertices.length / 3
+  const rawIndices = rawPhysics.meshIndices.slice(0, 3 * MAX_MESH_TRIANGLES)
+  if (rawIndices.length < 3 || rawIndices.length % 3 !== 0) return null
+  const indices: number[] = []
+  for (const value of rawIndices) {
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 0 ||
+      value >= vertexCount
+    ) {
+      return null
+    }
+    indices.push(value)
+  }
+  return { vertices, indices }
+}
 
 export type SceneDocumentParseResult =
   | { ok: true; document: SceneDocument }
@@ -133,6 +173,7 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
               .filter((value): value is number => isFiniteNumber(value))
               .slice(0, 3 * 512)
           : []
+        const mesh = readMeshCollision(raw.physics)
         physics = {
           type: physicsType as NonNullable<SceneDocumentObject['physics']>['type'],
           shape: shape as NonNullable<SceneDocumentObject['physics']>['shape'],
@@ -143,6 +184,7 @@ const normalizeObject = (raw: unknown, index: number): SceneDocumentObject => {
           ...(convexPoints.length >= 12 && convexPoints.length % 3 === 0
             ? { convexPoints }
             : {}),
+          ...(mesh ? { meshVertices: mesh.vertices, meshIndices: mesh.indices } : {}),
         }
       }
     }

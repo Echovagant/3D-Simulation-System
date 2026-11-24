@@ -49,7 +49,7 @@ describe('场景文档的保存与索引', () => {
     expect(index[0]).toMatchObject({ id, name: '测试场景', objectCount: 1 })
   })
 
-  it('模型的 halfExtents 写进场景文档，供后端无模型文件时建碰撞体', async () => {
+  it('模型的碰撞几何写进场景文档，供后端无模型文件时还原', async () => {
     const store = useSceneEditorStore()
     store.addObject({
       ...newObject('m1'),
@@ -57,6 +57,8 @@ describe('场景文档的保存与索引', () => {
       modelId: 'model-1',
       halfExtents: { x: 0.5, y: 1, z: 0.25 },
       convexPoints: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+      meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+      meshIndices: [0, 1, 2, 0, 1, 3],
     })
 
     const id = await store.saveScene('模型场景')
@@ -66,6 +68,10 @@ describe('场景文档的保存与索引', () => {
     expect(doc.objects[0].physics.convexPoints).toEqual([
       0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
     ])
+    expect(doc.objects[0].physics.meshVertices).toEqual([
+      0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+    ])
+    expect(doc.objects[0].physics.meshIndices).toEqual([0, 1, 2, 0, 1, 3])
   })
 
   it('存进文档的是 mesh 的当前真实位置，而不是 SceneObject.position', async () => {

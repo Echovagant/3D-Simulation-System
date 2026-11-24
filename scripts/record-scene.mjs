@@ -82,11 +82,24 @@ const findFreePort = () =>
     })
   })
 
-/** 服务 dist/ 的静态服务器 */
-const startStaticServer = async (port) => {
+/** 服务 dist/ 的静态服务器；``modelFiles`` 是上传模型的暂存清单（按 id 取绝对路径） */
+const startStaticServer = async (port, modelFiles) => {
   const server = createServer(async (req, res) => {
     try {
       const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+      // 上传模型走独立前缀：只认清单里的 id，不接受任意本地路径
+      if (pathname.startsWith('/__render_models__/')) {
+        const modelId = pathname.slice('/__render_models__/'.length)
+        const entry = modelFiles.get(modelId)
+        if (!entry) throw new Error('unknown model')
+        const body = await readFile(entry.path)
+        res.writeHead(200, {
+          'Content-Type': MIME[extname(entry.path).toLowerCase()] ?? 'application/octet-stream',
+          'Content-Length': body.length,
+        })
+        res.end(body)
+        return
+      }
       const file = join(DIST, pathname)
       // 不做 SPA 回退：渲染页需要的每个文件都必须真的存在，
       // 缺一个就让它 404，错误才不会被 index.html 悄悄盖掉。
@@ -204,7 +217,8 @@ const main = async () => {
 
   const httpPort = await findFreePort()
   const debugPort = await findFreePort()
-  const server = await startStaticServer(httpPort)
+  const modelFiles = new Map(request.models.map((model) => [model.id, model]))
+  const server = await startStaticServer(httpPort, modelFiles)
 
   const chrome = spawn(
     CHROME,
@@ -273,10 +287,24 @@ const main = async () => {
       sessionId,
     )
 
-    // 场景在打开页面前注入：渲染页从 window.__RENDER_SCENE__ 读它
+    // 场景与上传模型清单在打开页面前注入：
+    // 渲染页从 window.__RENDER_SCENE__ 读场景，从 __RENDER_MODELS__ 读上传模型地址。
+    const modelSources = Object.fromEntries(
+      request.models.map((model) => [
+        model.id,
+        {
+          url: `http://127.0.0.1:${httpPort}/__render_models__/${encodeURIComponent(model.id)}`,
+          format: model.format,
+        },
+      ]),
+    )
     await cdp.send(
       'Page.addScriptToEvaluateOnNewDocument',
-      { source: `window.__RENDER_SCENE__ = ${JSON.stringify(request.scene)};` },
+      {
+        source:
+          `window.__RENDER_SCENE__ = ${JSON.stringify(request.scene)};` +
+          `window.__RENDER_MODELS__ = ${JSON.stringify(modelSources)};`,
+      },
       sessionId,
     )
 
@@ -294,11 +322,17 @@ const main = async () => {
         cdp,
         sessionId,
         `(() => {
+          if (window.__RENDER_ERROR__) {
+            return { present: false, ready: false, error: window.__RENDER_ERROR__ }
+          }
           const api = window.__RENDER__
-          if (!api) return { present: false, ready: false }
-          return { present: true, ready: api.ready === true }
+          if (!api) return { present: false, ready: false, error: null }
+          return { present: true, ready: api.ready === true, error: null }
         })()`,
       )
+      if (state?.error) {
+        await abort(`渲染页初始化失败：${state.error}`, { pageErrors })
+      }
       if (state?.present && state.ready) {
         ready = true
         break

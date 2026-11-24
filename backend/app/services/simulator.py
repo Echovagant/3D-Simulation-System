@@ -93,6 +93,10 @@ WEDGE_VERTICES, WEDGE_INDICES = _load_wedge_geometry()
 # 基准尺寸都是 1（碰撞体半长/半径 = size/2）。
 DEFAULT_SIZE = 1.0
 
+# 模型网格碰撞的导入上限：与前端烘焙预算同口径（见 utils/modelCollision.ts）
+MAX_MODEL_MESH_VERTICES = 5000
+MAX_MODEL_MESH_TRIANGLES = 3000
+
 SKIP_UNSUPPORTED_TYPE = "unsupported_type"
 SKIP_MISSING_POSITION = "missing_position"
 SKIP_MODEL_BOUNDS = "model_bounds_missing"
@@ -304,6 +308,56 @@ def _unit_or_none(value: Any) -> float | None:
     return min(1.0, max(0.0, float(value)))
 
 
+def _scaled_mesh(
+    physics: Mapping[str, Any],
+    size: float,
+    sx: float,
+    sy: float,
+    sz: float,
+) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]] | None:
+    """读文档里的模型网格并按缩放放大；不成对/越界/超预算就整份丢弃。
+
+    与前端 ``modelCollision.ts`` 同一套预算与坐标约定：
+    顶点是模型局部坐标（缩放前），这里按物体的 size/scale 还原到世界尺寸。
+    """
+    raw_vertices = physics.get("meshVertices")
+    raw_indices = physics.get("meshIndices")
+    if not isinstance(raw_vertices, list) or not isinstance(raw_indices, list):
+        return None
+    if len(raw_vertices) < 9 or len(raw_vertices) % 3 != 0:
+        return None
+    if len(raw_vertices) > 3 * MAX_MODEL_MESH_VERTICES:
+        return None
+    if len(raw_indices) < 3 or len(raw_indices) % 3 != 0:
+        return None
+    if len(raw_indices) > 3 * MAX_MODEL_MESH_TRIANGLES:
+        return None
+
+    vertices: list[tuple[float, float, float]] = []
+    for i in range(0, len(raw_vertices), 3):
+        try:
+            x = float(raw_vertices[i])
+            y = float(raw_vertices[i + 1])
+            z = float(raw_vertices[i + 2])
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            return None
+        vertices.append((x * size * sx, y * size * sy, z * size * sz))
+
+    vertex_count = len(vertices)
+    triangles: list[tuple[int, int, int]] = []
+    for i in range(0, len(raw_indices), 3):
+        a, b, c = raw_indices[i], raw_indices[i + 1], raw_indices[i + 2]
+        for value in (a, b, c):
+            if isinstance(value, bool) or not isinstance(value, int):
+                return None
+        if min(a, b, c) < 0 or max(a, b, c) >= vertex_count:
+            return None
+        triangles.append((a, b, c))
+    return vertices, triangles
+
+
 def _collider_builder(
     shape: str,
     params: SimulationParams,
@@ -311,6 +365,8 @@ def _collider_builder(
     radius: float,
     *,
     points: list[tuple[float, float, float]] | None = None,
+    vertices: list[tuple[float, float, float]] | None = None,
+    indices: list[tuple[int, int, int]] | None = None,
     friction: float | None = None,
     restitution: float | None = None,
     mass: float | None = None,
@@ -318,6 +374,16 @@ def _collider_builder(
     """建碰撞体。逐物体参数先下发，全局覆盖优先（与前端一致）。"""
     if shape == "cube":
         builder = rp.Collider.cuboid(*half_extents)
+    elif shape == "trimesh":
+        # 静态模型的网格级碰撞。Rapier 的 trimesh 只该挂在固定体上；
+        # 调用方保证这一点，这里再兜一层退化几何的降级。
+        try:
+            builder = rp.Collider.trimesh(vertices or [], indices or [])
+        except Exception:
+            try:
+                builder = rp.Collider.convex_hull(vertices or [])
+            except Exception:
+                builder = rp.Collider.cuboid(*half_extents)
     elif shape in ("ramp", "convex"):
         try:
             builder = rp.Collider.convex_hull(points or [])
@@ -487,7 +553,24 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
             except (TypeError, ValueError):
                 points = None
 
-        if points:
+        # 静态模型优先网格级碰撞：凹模型用凸包会把洞填实。
+        # 动态/运动学仍用凸包（Rapier 对动态 trimesh 的接触求解不可靠）。
+        mesh = _scaled_mesh(physics, size, sx, sy, sz) if physics_type == "static" else None
+        if mesh:
+            fallback_half = half_extents or (1.0, 1.0, 1.0)
+            builder = _collider_builder(
+                "trimesh",
+                params,
+                fallback_half,
+                0.0,
+                vertices=mesh[0],
+                indices=mesh[1],
+                friction=obj_friction,
+                restitution=obj_restitution,
+                mass=body_mass,
+            )
+            half_height = max(abs(vertex[1]) for vertex in mesh[0])
+        elif points:
             fallback_half = half_extents or (1.0, 1.0, 1.0)
             builder = _collider_builder(
                 "convex",

@@ -13,6 +13,9 @@
 
 export const RENDER_ACTION_TYPES = ['addCube', 'addSphere', 'setCamera', 'setSpeed']
 
+/** 上传模型的格式白名单：与后端 model_uploads 接受的扩展名一致 */
+export const RENDER_MODEL_FORMATS = ['glb', 'gltf', 'obj', 'fbx']
+
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value)
 
 const requireVec3 = (value, field) => {
@@ -89,9 +92,34 @@ export const normalizeRenderAction = (raw, index) => {
 }
 
 /**
+ * 校验并归一化一份暂存模型清单。
+ *
+ * 录制器只按这份清单提供文件：``path`` 是后端复制进任务目录的绝对路径，
+ * 页面拿到的 URL 由录制器自己拼，不接受外部 URL。
+ */
+export const normalizeRenderModel = (raw, index) => {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error(`models[${index}] 必须是对象`)
+  }
+  if (typeof raw.id !== 'string' || !raw.id.trim()) {
+    throw new Error(`models[${index}].id 必须是非空字符串`)
+  }
+  if (typeof raw.path !== 'string' || !raw.path.trim()) {
+    throw new Error(`models[${index}].path 必须是非空字符串`)
+  }
+  const format = typeof raw.format === 'string' ? raw.format.toLowerCase() : ''
+  if (!RENDER_MODEL_FORMATS.includes(format)) {
+    throw new Error(
+      `models[${index}].format 必须是 ${RENDER_MODEL_FORMATS.join(' / ')} 之一，实际是 ${JSON.stringify(raw.format)}`,
+    )
+  }
+  return { id: raw.id.trim(), path: raw.path, format }
+}
+
+/**
  * 校验并归一化整份渲染请求。
  *
- * @returns {{scene: object, actions: object[], frames: number, fps: number, width: number, height: number}}
+ * @returns {{scene: object, actions: object[], models: object[], frames: number, fps: number, width: number, height: number}}
  */
 export const normalizeRenderRequest = (raw) => {
   if (!raw || typeof raw !== 'object') {
@@ -134,9 +162,23 @@ export const normalizeRenderRequest = (raw) => {
   // 按 atFrame 排序；同一帧内保持文件里的先后顺序（V8 的 sort 是稳定的）
   actions.sort((a, b) => a.atFrame - b.atFrame)
 
+  const rawModels = raw.models === undefined ? [] : raw.models
+  if (!Array.isArray(rawModels)) {
+    throw new Error('models 必须是数组')
+  }
+  const models = rawModels.map((model, index) => normalizeRenderModel(model, index))
+  const seenIds = new Set()
+  for (const model of models) {
+    if (seenIds.has(model.id)) {
+      throw new Error(`models 里出现重复 id：${model.id}`)
+    }
+    seenIds.add(model.id)
+  }
+
   return {
     scene,
     actions,
+    models,
     frames,
     fps: Math.floor(fps),
     width: Math.floor(width),

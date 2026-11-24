@@ -90,7 +90,7 @@ const createOwnerToken = (): string => {
  * 但它必须**稳定**——刷新页面后还是同一个，否则后端会当成换了个人，
  * 之前存在服务端的 key 就再也找不回来了。
  */
-const resolveOwnerToken = (): string => {
+export const resolveOwnerToken = (): string => {
   let stored: string | null = null
   try {
     stored = globalThis.localStorage?.getItem(OWNER_TOKEN_KEY) ?? null

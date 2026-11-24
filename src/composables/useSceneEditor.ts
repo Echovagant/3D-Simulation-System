@@ -1,6 +1,5 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls'
-import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js'
 import { ref, watch, type Ref, onUnmounted } from 'vue'
 import {
   DEFAULT_OBJECT_FRICTION,
@@ -29,6 +28,7 @@ import {
   SCENE_PRESENTATION,
 } from '../config/scenePresentation'
 import { normalizeSceneCamera } from '../utils/sceneCamera'
+import { buildModelCollisionGeometry } from '../utils/modelCollision'
 import type {
   World,
   RigidBody,
@@ -144,63 +144,6 @@ const sharedGeometries: Record<'cube' | 'sphere' | 'ramp', THREE.BufferGeometry>
   sphere: new THREE.SphereGeometry(0.5, 32, 32),
   // 楔形顶点/索引来自 primitiveFactory 的同一份数据：编辑器、渲染页、物理 trimesh 三处共用
   ramp: createWedgeGeometry(),
-}
-
-/**
- * 从模型几何提取凸包顶点（模型局部、缩放前）。
- *
- * 后端批量仿真没有模型文件；把凸包顶点写进场景文档后，
- * 实验室/渲染页/后端都能用同一个凸包碰撞，而不是盒状近似。
- * 顶点采样有上限，避免高模在导入时卡住界面。
- */
-const buildModelConvexPoints = (model: THREE.Object3D): number[] | null => {
-  const MAX_SAMPLE = 1500
-  const MAX_POINTS = 256
-  try {
-    model.updateMatrixWorld(true)
-    const inverse = new THREE.Matrix4().copy(model.matrixWorld).invert()
-    const points: THREE.Vector3[] = []
-    model.traverse((child) => {
-      const mesh = child as THREE.Mesh
-      if (!mesh.isMesh || !mesh.geometry) return
-      const attr = mesh.geometry.getAttribute('position')
-      if (!attr) return
-      const step = Math.max(1, Math.floor(attr.count / MAX_SAMPLE))
-      for (let i = 0; i < attr.count; i += step) {
-        const vertex = new THREE.Vector3().fromBufferAttribute(
-          attr as THREE.BufferAttribute,
-          i,
-        )
-        vertex.applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse)
-        points.push(vertex)
-      }
-    })
-    if (points.length < 4) return null
-
-    const hull = new ConvexGeometry(points)
-    const positions = hull.getAttribute('position')
-    const result: number[] = []
-    const seen = new Set<string>()
-    for (let i = 0; i < positions.count; i++) {
-      const x = positions.getX(i)
-      const y = positions.getY(i)
-      const z = positions.getZ(i)
-      const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      result.push(
-        Number(x.toFixed(4)),
-        Number(y.toFixed(4)),
-        Number(z.toFixed(4)),
-      )
-      if (result.length >= MAX_POINTS * 3) break
-    }
-    hull.dispose()
-    return result.length >= 12 ? result : null
-  } catch {
-    // 凸包失败不阻断导入：退回包围盒即可
-    return null
-  }
 }
 
 export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) {
@@ -1100,7 +1043,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     object: THREE.Object3D,
     rigidBody: RigidBody,
     collider: Collider,
-    shape: 'box' | 'sphere' | 'mesh',
+    shape: 'box' | 'sphere' | 'mesh' | 'convex' | 'ramp',
     bodyType: 'dynamic' | 'static' | 'kinematic' = 'dynamic',
     params: { mass?: number; friction?: number; restitution?: number } = {},
   ): void => {
@@ -1476,6 +1419,16 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       const size = box.getSize(new THREE.Vector3())
       const halfExtents = size.multiplyScalar(0.5)
 
+      // 碰撞几何在尺度归一之后烘焙：写进文档的是基准坐标（缩放前），
+      // 页面内的碰撞体则按当前 scale 放大。静态/动态都先烘凸包，
+      // 网格数据留给实验室/渲染页/后端在静态模型上做精确碰撞。
+      const collision = buildModelCollisionGeometry(model)
+      const baseScale = {
+        x: Math.abs(model.scale.x) || 1,
+        y: Math.abs(model.scale.y) || 1,
+        z: Math.abs(model.scale.z) || 1,
+      }
+
       const bodyDesc =
         bodyType === 'static'
           ? rapier.RigidBodyDesc.fixed()
@@ -1490,41 +1443,57 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       rigidBody = physicsWorld.createRigidBody(rigidBodyDesc)
       rigidBodies.set(model.uuid, rigidBody)
 
-      // 创建碰撞体
-      const colliderDesc = rapier.ColliderDesc.cuboid(halfExtents.x, halfExtents.y, halfExtents.z)
+      // 创建碰撞体：优先凸包，与实验室/渲染页/后端同一份顶点数据；
+      // 凸包算不出来（退化几何）才退回包围盒。
+      let colliderDesc = rapier.ColliderDesc.cuboid(halfExtents.x, halfExtents.y, halfExtents.z)
+      let usedConvex = false
+      if (collision.convexPoints) {
+        try {
+          const scaled = scalePoints(
+            collision.convexPoints,
+            baseScale.x,
+            baseScale.y,
+            baseScale.z,
+          )
+          const hull = rapier.ColliderDesc.convexHull(scaled)
+          if (hull) {
+            colliderDesc = hull
+            usedConvex = true
+          }
+        } catch {
+          // 凸包失败不阻断导入：退回包围盒
+        }
+      }
       const collider = physicsWorld.createCollider(colliderDesc, rigidBody)
       // 与基本体同口径：质量 / 摩擦 / 弹性写进碰撞体。
       // 不写的话界面显示的质量 1、弹性 0.2 与 Rapier 的密度默认值对不上。
       collider.setMass(mass)
       collider.setFriction(friction)
       collider.setRestitution(restitution)
-      // 登记碰撞体**基准尺寸**（缩放为 1 时的半长）：模型导入时会先做一次
-      // 尺度归一，包围盒量到的是归一后的世界尺寸——要除掉当前 scale 才是基准。
+      // 登记碰撞体**基准尺寸**（缩放为 1 时的尺寸）：模型导入时会先做一次
+      // 尺度归一，凸包量到的是归一后的世界尺寸——要除掉当前 scale 才是基准。
       // 否则属性面板把 scale 从 0.4 改成 1 时，碰撞体会被二次缩小。
-      const baseScale = {
-        x: Math.abs(model.scale.x) || 1,
-        y: Math.abs(model.scale.y) || 1,
-        z: Math.abs(model.scale.z) || 1,
-      }
-      colliderShapes.set(model.uuid, {
-        kind: 'cuboid',
-        halfExtents: {
-          x: halfExtents.x / baseScale.x,
-          y: halfExtents.y / baseScale.y,
-          z: halfExtents.z / baseScale.z,
-        },
-      })
+      colliderShapes.set(
+        model.uuid,
+        usedConvex && collision.convexPoints
+          ? { kind: 'convex', points: new Float32Array(collision.convexPoints) }
+          : {
+              kind: 'cuboid',
+              halfExtents: {
+                x: halfExtents.x / baseScale.x,
+                y: halfExtents.y / baseScale.y,
+                z: halfExtents.z / baseScale.z,
+              },
+            },
+      )
 
       // 设置userData
       ;(rigidBody as RapierRigidBody).userData = { object: model }
-      attachRigidBodyToUserData(model, rigidBody, collider, 'box', bodyType, {
+      attachRigidBodyToUserData(model, rigidBody, collider, usedConvex ? 'convex' : 'box', bodyType, {
         mass,
         friction,
         restitution,
       })
-
-      // 凸包顶点（基准坐标）：写进场景文档，实验室/渲染页/后端共用同一个碰撞形状
-      const convexPoints = buildModelConvexPoints(model)
 
       // 添加到场景和store
       scene.add(model)
@@ -1545,7 +1514,13 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
           y: halfExtents.y / baseScale.y,
           z: halfExtents.z / baseScale.z,
         },
-        ...(convexPoints ? { convexPoints } : {}),
+        ...(collision.convexPoints ? { convexPoints: collision.convexPoints } : {}),
+        ...(collision.meshVertices && collision.meshIndices
+          ? {
+              meshVertices: collision.meshVertices,
+              meshIndices: collision.meshIndices,
+            }
+          : {}),
         position: {
           x: model.position.x,
           y: model.position.y,

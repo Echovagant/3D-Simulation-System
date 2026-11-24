@@ -21,6 +21,7 @@ import {
   resolveRenderCamera,
   RENDER_ACTION_TYPES,
   type RenderController,
+  type RenderObjectSpec,
 } from './renderPage'
 
 type Rapier = Awaited<ReturnType<typeof loadRapier>>
@@ -85,7 +86,10 @@ interface Harness {
   mesh: () => THREE.Mesh
 }
 
-const createHarness = (sceneDocument?: unknown): Harness => {
+const createHarness = (
+  sceneDocument?: unknown,
+  models?: { spec: RenderObjectSpec & { kind: 'model'; modelId: string }; scene: THREE.Object3D }[],
+): Harness => {
   const scene = new THREE.Scene()
   const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000)
   const harness: Harness = {
@@ -103,6 +107,7 @@ const createHarness = (sceneDocument?: unknown): Harness => {
       harness.draws += 1
     },
     sceneDocument,
+    models,
   })
   return harness
 }
@@ -197,6 +202,44 @@ describe('渲染页 · 场景文档', () => {
     expect(specs).toHaveLength(1)
     expect(specs[0].kind).toBe('ramp')
     expect(specs[0].scale).toEqual({ x: 1, y: 1, z: 1 })
+  })
+
+  it('模型网格碰撞数据成对保留，越界索引整份丢弃', () => {
+    const good = normalizeRenderScene({
+      objects: [
+        {
+          type: 'model',
+          modelId: 'mech',
+          position: { x: 0, y: 1, z: 0 },
+          physics: {
+            type: 'static',
+            mass: 0,
+            meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+            meshIndices: [0, 1, 2, 0, 1, 3],
+          },
+        },
+      ],
+    })
+    expect(good[0].meshVertices?.length).toBe(12)
+    expect(good[0].meshIndices).toEqual([0, 1, 2, 0, 1, 3])
+
+    const bad = normalizeRenderScene({
+      objects: [
+        {
+          type: 'model',
+          modelId: 'mech',
+          position: { x: 0, y: 1, z: 0 },
+          physics: {
+            type: 'static',
+            mass: 0,
+            meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+            meshIndices: [0, 1, 9],
+          },
+        },
+      ],
+    })
+    expect(bad[0].meshVertices).toBeUndefined()
+    expect(bad[0].meshIndices).toBeUndefined()
   })
 
   it('位置缺失就是数据坏了，要报错', () => {
@@ -294,6 +337,61 @@ describe('渲染页 · 物理与浏览器基线一致', () => {
       return trace
     }
     expect(run()).toEqual(run())
+  })
+})
+
+describe('渲染页 · 模型网格碰撞', () => {
+  // 没有底/顶的开盒：静态模型若用网格碰撞，球会穿过去落到地面；
+  // 若误用凸包，凸包会把盒子填实，球会停在盒顶。
+  const openBox = {
+    convexPoints: [
+      -1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1,
+      -1, 2, -1, 1, 2, -1, 1, 2, 1, -1, 2, 1,
+    ],
+    meshVertices: [
+      -1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1,
+      -1, 2, -1, 1, 2, -1, 1, 2, 1, -1, 2, 1,
+    ],
+    meshIndices: [
+      0, 1, 5, 0, 5, 4,
+      1, 2, 6, 1, 6, 5,
+      2, 3, 7, 2, 7, 6,
+      3, 0, 4, 3, 4, 7,
+    ],
+  }
+
+  it('静态模型用三角网格：球会从开盒中间穿过去', () => {
+    const ballDocument = {
+      objects: [
+        {
+          type: 'sphere',
+          position: { x: 0, y: 3, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          physics: { type: 'dynamic', mass: 1 },
+        },
+      ],
+    }
+    const modelSpec = {
+      kind: 'model' as const,
+      modelId: 'uploaded-model',
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      bodyType: 'fixed' as const,
+      ...openBox,
+    }
+
+    const harness = createHarness(ballDocument, [
+      { spec: modelSpec, scene: new THREE.Group() },
+    ])
+    for (let i = 0; i < 180; i++) harness.controller.step()
+
+    const ball = harness.scene.children.find(
+      (child) => child instanceof THREE.Mesh && child.geometry.type === 'SphereGeometry',
+    ) as THREE.Mesh
+    expect(ball).toBeDefined()
+    // 落到地面（球心 ≈ 0.5）；用凸包会停在盒顶（≈ 2.5）
+    expect(ball.position.y).toBeLessThan(1)
   })
 })
 

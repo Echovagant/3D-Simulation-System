@@ -13,8 +13,8 @@
  *    这样渲染出来的画面与编辑器里看到的是同一套。
  */
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { loadRapier } from '@/composables/loadRapier'
+import { loadModel } from '@/utils/modelLoader'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { createModelLibrary } from '@/data/modelLibrary'
 import {
@@ -176,27 +176,35 @@ const bootstrap = async (): Promise<void> => {
 
   const rapier = await loadRapier()
 
-  // 模型：GLB 异步加载必须在 ready 之前完成（录制器等 ready 才开始逐帧驱动）。
-  // 模型目录用静态数据（modelLibrary），渲染页不依赖 pinia。
+  // 模型：异步加载必须在 ready 之前完成（录制器等 ready 才开始逐帧驱动）。
+  // 内置模型走静态目录；上传模型由录制器暂存并通过 __RENDER_MODELS__ 提供地址。
   const specs = normalizeRenderScene(sceneDocument)
   const modelCatalog = createModelLibrary()
-  const loader = new GLTFLoader()
+  const catalogById = new Map(modelCatalog.map((model) => [model.id, model]))
+  const injectedModels = window.__RENDER_MODELS__ ?? {}
   const loadedModels: {
     spec: RenderObjectSpec & { kind: 'model'; modelId: string }
     scene: THREE.Object3D
   }[] = []
   for (const spec of specs) {
     if (spec.kind !== 'model') continue
+    const modelSpec = spec as RenderObjectSpec & { kind: 'model'; modelId: string }
+
+    const uploaded = injectedModels[modelSpec.modelId]
+    if (uploaded) {
+      // 上传模型是提交者明确要渲染的：加载失败必须让任务失败，不能静默少一个物体
+      const modelScene = await loadModel(uploaded.url, { format: uploaded.format })
+      loadedModels.push({ spec: modelSpec, scene: modelScene })
+      continue
+    }
+
+    const info = catalogById.get(modelSpec.modelId)
+    if (!info) continue
     try {
-      const info = modelCatalog.find((m) => m.id === spec.modelId)
-      if (!info) continue
-      const gltf = await loader.loadAsync(info.modelUrl)
-      loadedModels.push({
-        spec: spec as RenderObjectSpec & { kind: 'model'; modelId: string },
-        scene: gltf.scene,
-      })
+      const modelScene = await loadModel(info.modelUrl, { format: info.format })
+      loadedModels.push({ spec: modelSpec, scene: modelScene })
     } catch {
-      // 单个模型加载失败：跳过，不让一个坏 GLB 卡死整段渲染。
+      // 内置模型加载失败：跳过，不让一个坏 GLB 卡死整段渲染。
       // 跳过本身是确定性行为：同一场景重跑，跳过的还是同一个。
     }
   }
@@ -231,5 +239,7 @@ const bootstrap = async (): Promise<void> => {
 
 bootstrap().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error)
+  // 录制器轮询这个字段：初始化失败要立刻失败，不能等 60 秒超时
+  window.__RENDER_ERROR__ = message
   console.error('[render] 渲染页初始化失败：', message)
 })
