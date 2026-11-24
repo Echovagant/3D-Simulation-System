@@ -790,7 +790,9 @@ const initThree = () => {
     powerPreference: RENDER_POWER_PREFERENCE,
   })
   renderer.setSize(viewportRef.value.clientWidth, viewportRef.value.clientHeight, false)
-  renderer.setPixelRatio(window.devicePixelRatio)
+  // 高 DPI 上限 2：4K/Retina 上按 3x 渲染会让填充率翻倍，仿真帧率直接掉档；
+  // 2x 已经是肉眼难辨的清晰度，和编辑器/模型预览保持同一口径。
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   // 与编辑器/渲染页同一套色彩管线：ACES + sRGB + 柔和阴影
   applyCinematicRenderer(renderer)
   renderer.shadowMap.enabled = true
@@ -967,6 +969,13 @@ const applyLabWeather = (weather: (typeof SCENE_WEATHER_PRESETS)[number]['id']) 
 // 渲染循环
 const render = () => {
   if (!renderer || !scene || !camera) return
+
+  // 页面在后台时暂停推进：既省 GPU，也避免回来时一次性补太多物理步
+  if (document.hidden) {
+    lastPhysicsTimestamp = 0
+    animationId = requestAnimationFrame(render)
+    return
+  }
 
   // 更新轨道控制器
   if (orbitControls) {

@@ -143,22 +143,34 @@ const isFullBleed = computed(() =>
 /**
  * 这三个页面各自要创建高性能 WebGL 上下文。
  *
- * 装饰背景用的是 `low-power` 上下文：和主视口同时存在时，双显卡机器可能
- * 需要切换 GPU，创建主视口上下文会明显变慢（表现为「有时初始化很久」）。
- * 进入这些页面时先释放背景上下文，离开后再换一张新 canvas 重建。
+ * 装饰背景进入 3D 主页面时**暂停并隐藏**，而不是销毁重建：
+ * 反复 forceContextLoss + 新建 canvas 会把 WebGL 上下文预算耗光，
+ * 背景 canvas 最终丢上下文并被画成白色，盖住下面的深色渐变。
+ * 保留一个低功耗上下文、只停渲染，既不影响主视口性能，也不会丢上下文。
  */
 const isHeavy3DRoute = (path: string) =>
   FULL_BLEED_ROUTES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
 
-let backgroundNeedsFreshCanvas = false
-
-const stopBackground = () => {
-  if (!bgHandle) return
-  bgHandle.dispose()
-  bgHandle = null
-  // forceContextLoss 之后同一张 canvas 不能再拿新上下文：下次重建要换一张
-  backgroundNeedsFreshCanvas = true
+const startBackground = () => {
+  if (bgHandle || isHeavy3DRoute($route.path)) return
+  const canvas = bgCanvas.value
+  if (!canvas) return
+  try {
+    bgHandle = mountGeometryBackground(canvas)
+  } catch (error) {
+    console.warn('[App] 背景渲染初始化失败，已跳过装饰背景', error)
+    bgHandle = null
+  }
 }
+
+const suspendBackground = () => {
+  bgHandle?.setRunning(false)
+  // 隐藏而不销毁：丢上下文的 canvas 在部分机器上会画成白色
+  if (bgCanvas.value) bgCanvas.value.style.visibility = 'hidden'
+}
+
+/** 上下文只重建一次：避免「坏了就无限重建」再次把上下文预算耗光 */
+let backgroundRecoveryUsed = false
 
 const replaceBackgroundCanvas = (): HTMLCanvasElement | null => {
   const old = bgCanvas.value
@@ -171,22 +183,33 @@ const replaceBackgroundCanvas = (): HTMLCanvasElement | null => {
   return fresh
 }
 
-const startBackground = () => {
-  if (bgHandle || isHeavy3DRoute($route.path)) return
-  const canvas = backgroundNeedsFreshCanvas ? replaceBackgroundCanvas() : bgCanvas.value
-  if (!canvas) return
-  backgroundNeedsFreshCanvas = false
-  try {
-    bgHandle = mountGeometryBackground(canvas)
-  } catch (error) {
-    console.warn('[App] 背景渲染初始化失败，已跳过装饰背景', error)
-    bgHandle = null
+const resumeBackground = () => {
+  if (!bgCanvas.value) return
+  if (bgHandle?.isLost()) {
+    // 真丢了上下文（例如双显卡切换）：允许一次重建，之后只保留 CSS 渐变兜底
+    disposeBackground()
+    if (backgroundRecoveryUsed) return
+    backgroundRecoveryUsed = true
+    if (!replaceBackgroundCanvas()) return
   }
+  if (!bgHandle) startBackground()
+  if (!bgHandle) return
+  if (bgHandle.isLost()) return
+  bgCanvas.value.style.visibility = 'visible'
+  bgHandle.setRunning(true)
+}
+
+const disposeBackground = () => {
+  bgHandle?.dispose()
+  bgHandle = null
 }
 
 const syncBackgroundForRoute = (path: string) => {
-  if (isHeavy3DRoute(path)) stopBackground()
-  else startBackground()
+  if (isHeavy3DRoute(path)) suspendBackground()
+  else {
+    startBackground()
+    resumeBackground()
+  }
 }
 
 // 导航高亮：按路径前缀归并到五个入口。
@@ -276,7 +299,7 @@ onMounted(() => {
 // 组件卸载时移除监听，避免内存泄漏
 onUnmounted(() => {
   window.removeEventListener('resize', checkIsMobile)
-  stopBackground()
+  disposeBackground()
   // 移除点击事件监听
   document.removeEventListener('click', handleOutsideClick)
 })

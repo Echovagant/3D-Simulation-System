@@ -147,7 +147,10 @@ const scheduleResize = (): void => {
 const init = (): void => {
   if (!host.value) return
   // jsdom / 老浏览器没有 WebGL 构造器：直接降级，不去触发无意义的上下文创建
-  if (typeof WebGL2RenderingContext === 'undefined' && typeof WebGLRenderingContext === 'undefined') {
+  if (
+    typeof WebGL2RenderingContext === 'undefined' &&
+    typeof WebGLRenderingContext === 'undefined'
+  ) {
     unsupported.value = true
     return
   }
@@ -205,6 +208,8 @@ const init = (): void => {
 
   const loop = (): void => {
     frameId = window.requestAnimationFrame(loop)
+    // 后台标签页不重绘：省 GPU，也避免和背景/其他页面抢上下文
+    if (document.hidden) return
     controls?.update()
     if (renderer && scene && camera) renderer.render(scene, camera)
   }
@@ -224,6 +229,9 @@ onBeforeUnmount(() => {
   disposeGroup(objectGroup)
   disposeGroup(targetGroup)
   renderer?.dispose()
+  // 归还 WebGL 上下文：只 dispose 不 forceContextLoss 时，反复进出 AI 实验室
+  // 会把上下文预算耗光，后面进入编辑器/实验室就可能拿不到新的 context
+  renderer?.forceContextLoss?.()
   renderer?.domElement.remove()
   renderer = null
   scene = null

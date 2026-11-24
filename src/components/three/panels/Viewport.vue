@@ -281,6 +281,12 @@ const renderLoop = (timestamp?: number) => {
     return
   }
 
+  // 后台标签页不推进物理、不重绘：省 GPU，回到前台再继续
+  if (document.hidden) {
+    animationFrameId = requestAnimationFrame(renderLoop)
+    return
+  }
+
   // 调用物理更新函数
   if (props.updatePhysics) {
     try {

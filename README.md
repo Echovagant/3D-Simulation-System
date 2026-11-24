@@ -23,7 +23,7 @@
 
 <table>
   <tr>
-    <td align="center"><b>14.67 KB</b><br><sub>入口 chunk · 上限 1.5 MB</sub></td>
+    <td align="center"><b>15.58 KB</b><br><sub>入口 chunk · 上限 1.5 MB</sub></td>
     <td align="center"><b>1036</b><br><sub>测试用例 · 106 个文件</sub></td>
     <td align="center"><b>15</b><br><sub>构建闸门 · 全绿</sub></td>
     <td align="center"><b>4</b><br><sub>后端闸门 · ruff/mypy/pytest</sub></td>
@@ -388,7 +388,7 @@ flowchart LR
 
 | 指标 | 数值 |
 | --- | --- |
-| 产物体积 | 12.68 MB |
+| 产物体积 | 12.69 MB |
 | 运行时依赖 | 6 个 |
 | 可加载模型 | 24 个（9 个程序化生成 + 15 个 CC0 开源资产） |
 | 类型检查 | 0 错误 |

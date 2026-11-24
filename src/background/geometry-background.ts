@@ -18,6 +18,10 @@ import * as THREE from 'three'
 
 export interface GeometryBackgroundHandle {
   dispose: () => void
+  /** 进入 3D 主页面时暂停渲染（保留上下文，避免反复创建/丢失） */
+  setRunning: (running: boolean) => void
+  /** 上下文是否已丢失；丢失时由调用方决定是否重建 */
+  isLost: () => boolean
 }
 
 /** 阿基米德螺旋：r = a + b·θ（θ 取弧度；台词里的「半径平方除以 π」是它的操作化表达） */
@@ -42,7 +46,8 @@ export function mountGeometryBackground(canvas: HTMLCanvasElement): GeometryBack
     alpha: true,
     powerPreference: 'low-power', // 背景层用核显，独显留给主视口
   })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  // 装饰层不需要和主视口同分辨率：1.5x 已足够，填充率比 2x 再省一半
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
   renderer.setSize(window.innerWidth, window.innerHeight)
 
   const scene = new THREE.Scene()
@@ -153,17 +158,20 @@ export function mountGeometryBackground(canvas: HTMLCanvasElement): GeometryBack
   let rafId = 0
   let lastFrame = 0
   let disposed = false
+  let running = true
+  let contextLost = false
   let scroll = 0
   const FRAME_INTERVAL = 1000 / 30
 
   const renderFrame = (now: number): void => {
-    if (disposed) return
+    if (disposed || !running || contextLost) return
     rafId = requestAnimationFrame(renderFrame)
     if (now - lastFrame < FRAME_INTERVAL) return
+    // 先算 dt 再更新 lastFrame：顺序反了会让 dt 永远为 0，背景实际是静止的
+    const dt = Math.min((now - lastFrame) / 1000, 0.05)
     lastFrame = now
 
     const t = now / 1000
-    const dt = Math.min((now - lastFrame) / 1000, 0.05)
     scroll = (scroll + TUNNEL_SPEED * dt) % TUNNEL_LENGTH
 
     layout(scroll, t)
@@ -184,31 +192,59 @@ export function mountGeometryBackground(canvas: HTMLCanvasElement): GeometryBack
     renderer.render(scene, camera)
   }
 
+  const stopLoop = (): void => {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+
   const startLoop = (): void => {
-    if (disposed || rafId) return
+    if (disposed || contextLost || !running || rafId) return
     if (reducedMotion) {
       layout(0, 0)
       updateRays(-4, 0)
       renderer.render(scene, camera) // 静帧
       return
     }
+    lastFrame = performance.now()
     rafId = requestAnimationFrame(renderFrame)
+  }
+
+  const setRunning = (next: boolean): void => {
+    running = next
+    if (next) startLoop()
+    else stopLoop()
   }
 
   const onVisibility = (): void => {
     if (document.hidden) {
-      cancelAnimationFrame(rafId)
-      rafId = 0
-    } else {
+      stopLoop()
+    } else if (running) {
       lastFrame = performance.now()
       startLoop()
     }
   }
+
+  // 上下文丢失时把画布透明化：丢上下文的 canvas 在部分机器上会画成白色，
+  // 会盖住下层深色渐变。隐藏后至少保留 CSS 背景，不影响主页面操作。
+  const onContextLost = (event: Event): void => {
+    event.preventDefault()
+    contextLost = true
+    stopLoop()
+    canvas.style.opacity = '0'
+  }
+  const onContextRestored = (): void => {
+    contextLost = false
+    canvas.style.opacity = '1'
+    if (running) startLoop()
+  }
+  canvas.addEventListener('webglcontextlost', onContextLost)
+  canvas.addEventListener('webglcontextrestored', onContextRestored)
+
   window.addEventListener('resize', onResize)
   document.addEventListener('visibilitychange', onVisibility)
 
   function onResize(): void {
-    if (disposed) return
+    if (disposed || contextLost) return
     renderer.setSize(window.innerWidth, window.innerHeight)
     camera.aspect = window.innerWidth / window.innerHeight
     camera.updateProjectionMatrix()
@@ -217,11 +253,16 @@ export function mountGeometryBackground(canvas: HTMLCanvasElement): GeometryBack
   startLoop()
 
   return {
+    setRunning,
+    isLost: () => contextLost,
     dispose: () => {
       disposed = true
-      cancelAnimationFrame(rafId)
+      running = false
+      stopLoop()
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('resize', onResize)
+      canvas.removeEventListener('webglcontextlost', onContextLost)
+      canvas.removeEventListener('webglcontextrestored', onContextRestored)
       disposables.forEach((item) => item.dispose())
       rayGeo.dispose()
       renderer.dispose()
