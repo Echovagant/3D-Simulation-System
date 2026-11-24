@@ -520,6 +520,7 @@ import { labFraming } from '@/config/sceneFraming'
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
 import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
+import { WEDGE_VERTICES, createWedgeGeometry } from '@/utils/primitiveFactory'
 import { applySceneEnvironmentToThree, type SceneEnvironmentLightRig } from '@/utils/sceneEnvironmentApply'
 import {
   DEFAULT_SCENE_ENVIRONMENT,
@@ -1065,6 +1066,14 @@ const createPhysicsObject = (objData: {
       geometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 32)
       material = new THREE.MeshStandardMaterial({ color: objData.color || 0x95a5a6 })
       break
+    case 'ramp':
+      // 楔形视觉：与编辑器/渲染页同一份 WEDGE 数据；共享顶点要逐面着色
+      geometry = createWedgeGeometry()
+      material = new THREE.MeshStandardMaterial({
+        color: objData.color || 0x8d6e63,
+        flatShading: true,
+      })
+      break
     default:
       geometry = new THREE.BoxGeometry(1, 1, 1)
       material = new THREE.MeshStandardMaterial({ color: 0x95a5a6 })
@@ -1077,11 +1086,13 @@ const createPhysicsObject = (objData: {
     mesh.rotation.set(objData.rotation.x, objData.rotation.y, objData.rotation.z)
   }
   mesh.scale.set(objData.scale.x, objData.scale.y, objData.scale.z)
+  const shape = objData.type === 'ramp' ? 'convex' : objData.type
   mesh.userData = {
     isPhysicsObject: true,
     physics: {
       ...objData.physics,
-      shape: objData.type,
+      shape,
+      ...(objData.type === 'ramp' ? { convexPoints: WEDGE_VERTICES } : {}),
     },
   }
 
@@ -1539,11 +1550,11 @@ const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
       continue
     }
 
-    // 场景编辑器用 cube / sphere / ramp 命名基本体，实验室用 box / sphere。
-    // ramp（楔形）在实验室降级为带旋转的 box：斜面碰撞面近似成立，
-    // 楔形视觉与 trimesh 精确碰撞待实验室对象系统升级后再补。
+    // 场景编辑器用 cube / sphere / ramp 命名基本体，实验室用 box / sphere / ramp。
+    // ramp 不再降级：视觉是楔形，碰撞是与编辑器/渲染页一致的凸包。
     createPhysicsObject({
-      type: objData.type === 'sphere' ? 'sphere' : 'box',
+      type:
+        objData.type === 'sphere' ? 'sphere' : objData.type === 'ramp' ? 'ramp' : 'box',
       name: objData.name,
       position: objData.position,
       rotation: objData.rotation,

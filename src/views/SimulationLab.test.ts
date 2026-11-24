@@ -675,6 +675,36 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
     expect(readObjectCount(wrapper)).toBe(2)
   })
 
+  it('交接场景里的 ramp 不再降级：按楔形加载并参与仿真', async () => {
+    seedHandoff({
+      ...handoffDocument,
+      objects: [
+        {
+          uuid: 'r1',
+          type: 'ramp',
+          name: '斜坡',
+          position: { x: 0, y: 0.5, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 4, y: 1, z: 3 },
+          visible: true,
+          physics: {
+            type: 'static',
+            shape: 'mesh',
+            mass: 0,
+            friction: 0.6,
+            restitution: 0.1,
+          },
+        },
+      ],
+    })
+
+    const wrapper = await mountLabExpecting(1)
+
+    expect(readObjectCount(wrapper)).toBe(1)
+    expect(wrapper.find('.message-toast').text()).toContain('已接收编辑器场景')
+    expect(wrapper.find('.error-overlay').exists()).toBe(false)
+  })
+
   it('交接数据不是合法 JSON 时给出提示，key 保留', async () => {
     sessionStorage.setItem('lab-handoff-scene', '{ 坏数据')
 

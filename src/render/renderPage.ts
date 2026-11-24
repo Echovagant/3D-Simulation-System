@@ -447,14 +447,19 @@ export const createRenderController = (options: RenderControllerOptions): Render
     if (spec.kind === 'cube') {
       world.createCollider(rapier.ColliderDesc.cuboid(0.5 * sx, 0.5 * sy, 0.5 * sz), body)
     } else if (spec.kind === 'ramp') {
-      // 楔形 trimesh：基准顶点逐轴乘缩放，与编辑器同一份 WEDGE 数据
+      // 楔形是凸体：用凸包精确贴合斜面，动态斜坡也不会像 trimesh 那样穿透。
+      // 基准顶点逐轴乘缩放，与编辑器/实验室同一份 WEDGE 数据。
       const scaled = new Float32Array(WEDGE_VERTICES.length)
       for (let i = 0; i < WEDGE_VERTICES.length; i += 3) {
         scaled[i] = WEDGE_VERTICES[i] * sx
         scaled[i + 1] = WEDGE_VERTICES[i + 1] * sy
         scaled[i + 2] = WEDGE_VERTICES[i + 2] * sz
       }
-      world.createCollider(rapier.ColliderDesc.trimesh(scaled, new Uint32Array(WEDGE_INDICES)), body)
+      const hull = rapier.ColliderDesc.convexHull(scaled)
+      world.createCollider(
+        hull ?? rapier.ColliderDesc.trimesh(scaled, new Uint32Array(WEDGE_INDICES)),
+        body,
+      )
     } else {
       // Rapier 没有椭球碰撞体：球体的非等比缩放用三轴均值近似半径
       world.createCollider(rapier.ColliderDesc.ball(0.5 * ((sx + sy + sz) / 3)), body)

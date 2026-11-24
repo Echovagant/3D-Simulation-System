@@ -54,7 +54,7 @@
 
 ### 1.3 物体碰撞体
 
-场景里只有两类物体参与碰撞：**立方体**与**球体**。模型类物体在浏览器里参与碰撞（用包围盒近似），但后端没有模型文件，无法还原——批量仿真会跳过它并写明原因，不猜。
+场景里有三类物体参与碰撞：**立方体**、**球体**与**斜坡（楔形）**。模型类物体在浏览器里参与碰撞（用包围盒近似），但后端没有模型文件，无法还原——批量仿真会跳过它并写明原因，不猜。
 
 几何基准：
 
@@ -62,6 +62,7 @@
 | --- | --- | --- | --- |
 | 立方体 | `BoxGeometry(1, 1, 1)` | `cuboid(0.5, 0.5, 0.5)` | 半长 = `0.5 × |scale|`（逐轴） |
 | 球体 | `SphereGeometry(0.5)` | `ball(0.5)` | 半径 = `0.5 × 三轴 scale 均值` |
+| 斜坡（楔形） | `createWedgeGeometry()`（共享 JSON） | `convex_hull(楔形顶点 × scale)` | 顶点逐轴乘 `|scale|`；凸包对动态斜坡也稳定 |
 
 **缩放必须同时作用到碰撞体上**。只缩放网格不缩放碰撞体，视觉与碰撞会永久不一致——看上去三倍宽的箱子仍然按一倍的尺寸参与碰撞。碰撞体用 `setShape` 原地换形状，碰撞体对象本身不变，挂在网格上的引用不会失效。
 
@@ -422,7 +423,7 @@ AI 在这个系统里是**意图层**，不是物理层。
 | `SIM_PENETRATION_TOLERANCE` | `0.01` | 米 | `backend/app/services/simulator.py` |
 | `SIM_SAMPLE_INTERVAL` | `10` | 步 | `backend/app/services/simulator.py` |
 | `SIM_SWEEP_PARAMS` | `gravityY, friction, restitution, initialVelocityY` | — | `backend/app/services/simulator.py` |
-| `SIM_SUPPORTED_TYPES` | `cube, sphere` | — | `backend/app/services/simulator.py` |
+| `SIM_SUPPORTED_TYPES` | `cube, sphere, ramp` | — | `backend/app/services/simulator.py` |
 | `SIM_MAX_RUNS_PER_JOB` | `32` | 次 | `backend/app/config.py` |
 | `SIM_MAX_STEPS` | `10000` | 步 | `backend/app/config.py` |
 | `SIM_MAX_RUNS_PER_DAY` | `2000` | 次 | `backend/app/config.py` |

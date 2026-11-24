@@ -62,6 +62,30 @@ describe('usePhysics —— 地面可配置、固定刚体落在真实位置', (
     expect(ground?.userData.physics.body).toBeTruthy()
   })
 
+  it('凸包碰撞体（楔形斜坡）能建出刚体，动态斜坡也有碰撞', async () => {
+    const physics = mountPhysics()
+    const scene = new THREE.Scene()
+    const ramp = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0x8d6e63 }),
+    )
+    ramp.position.set(0, 1, 0)
+    ramp.scale.set(4, 1, 3)
+    ramp.userData.physics = {
+      type: 'dynamic',
+      shape: 'convex',
+      mass: 2,
+      friction: 0.6,
+      restitution: 0.1,
+    }
+    scene.add(ramp)
+
+    await physics.initPhysics(scene)
+
+    expect(ramp.userData.physics.body).toBeTruthy()
+    expect(ramp.userData.physics.collider).toBeTruthy()
+  })
+
   it('地面可以换成演武场那样的自定义尺寸与材质', async () => {
     const physics = mountPhysics()
     const scene = new THREE.Scene()

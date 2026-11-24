@@ -86,7 +86,23 @@ type RapierWorld = World & {
 type ColliderShapeSpec =
   | { kind: 'cuboid'; halfExtents: { x: number; y: number; z: number } }
   | { kind: 'ball'; radius: number }
-  | { kind: 'trimesh'; vertices: Float32Array; indices: Uint32Array }
+  | { kind: 'convex'; points: Float32Array }
+
+/** 基准顶点逐轴乘缩放：楔形是凸体，缩放后仍是凸包，可原地 setShape */
+const scalePoints = (
+  base: ArrayLike<number>,
+  sx: number,
+  sy: number,
+  sz: number,
+): Float32Array => {
+  const scaled = new Float32Array(base.length)
+  for (let i = 0; i < base.length; i += 3) {
+    scaled[i] = base[i] * sx
+    scaled[i + 1] = base[i + 1] * sy
+    scaled[i + 2] = base[i + 2] * sz
+  }
+  return scaled
+}
 
 /** 物理系数（摩擦 / 弹性）收敛到 0~1；非法值回落到默认值 */
 const normalizeUnitInterval = (value: unknown, fallback: number): number => {
@@ -719,15 +735,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       collider.setShape(
         new rapier.Cuboid(halfExtents.x * sx, halfExtents.y * sy, halfExtents.z * sz),
       )
-    } else if (spec.kind === 'trimesh') {
-      // 楔形缩放：基准顶点逐轴乘缩放后重建 trimesh（Rapier 没有可缩放的 trimesh 形状）
-      const scaled = new Float32Array(spec.vertices.length)
-      for (let i = 0; i < spec.vertices.length; i += 3) {
-        scaled[i] = spec.vertices[i] * sx
-        scaled[i + 1] = spec.vertices[i + 1] * sy
-        scaled[i + 2] = spec.vertices[i + 2] * sz
-      }
-      collider.setShape(new rapier.TriMesh(scaled, new Uint32Array(spec.indices)))
+    } else if (spec.kind === 'convex') {
+      // 楔形是凸体：缩放后重建凸包。凸包比 trimesh 更适合可能动态的斜面
+      collider.setShape(new rapier.ConvexPolyhedron(scalePoints(spec.points, sx, sy, sz), null))
     } else {
       // Rapier 没有椭球碰撞体：球体的非等比缩放用三轴均值近似半径
       // （等比缩放时与视觉完全一致）
@@ -1167,11 +1177,13 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       if (type === 'cube') {
         colliderDesc = rapier.ColliderDesc.cuboid(size, size, size)
       } else if (type === 'ramp') {
-        // 楔形用 trimesh 精确贴合斜面（cuboid 近似会让物体悬在斜面下方的空腔里）
-        colliderDesc = rapier.ColliderDesc.trimesh(
-          new Float32Array(WEDGE_VERTICES),
-          new Uint32Array(WEDGE_INDICES),
-        )
+        // 楔形是凸体，用凸包精确贴合斜面；动态斜坡也不会像 trimesh 那样穿透
+        colliderDesc =
+          rapier.ColliderDesc.convexHull(new Float32Array(WEDGE_VERTICES)) ??
+          rapier.ColliderDesc.trimesh(
+            new Float32Array(WEDGE_VERTICES),
+            new Uint32Array(WEDGE_INDICES),
+          )
       } else {
         colliderDesc = rapier.ColliderDesc.ball(size)
       }
@@ -1185,9 +1197,8 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
         })
       } else if (type === 'ramp') {
         colliderShapes.set(mesh.uuid, {
-          kind: 'trimesh',
-          vertices: new Float32Array(WEDGE_VERTICES),
-          indices: new Uint32Array(WEDGE_INDICES),
+          kind: 'convex',
+          points: new Float32Array(WEDGE_VERTICES),
         })
       } else {
         colliderShapes.set(mesh.uuid, { kind: 'ball', radius: size })
@@ -1302,7 +1313,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     return sphere !== null
   }
 
-  // 添加斜面（楔形）：教学场景「斜面滑块/滚动」的基础地形件
+  // 添加斜面（楔形）：教学场景「斜面滑块/滚动」的基础地形件。
+  // 默认静态：斜坡通常是地形，不该送到实验室就被重力掀翻；
+  // 需要动态斜坡时可在实验室的「逐物体物理」里改成动态（凸包支得住）。
   const addRamp = (options: PrimitiveCreateOptions = {}): boolean => {
     const ramp = createGeometry(
       'ramp',
@@ -1310,7 +1323,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       1,
       'Ramp',
       undefined,
-      options,
+      { ...options, bodyType: options.bodyType ?? 'static' },
     )
     return ramp !== null
   }
@@ -1331,7 +1344,8 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       },
       {
         color: spec.color,
-        bodyType: spec.bodyType ?? 'dynamic',
+        // 斜坡默认静态（地形件）；场景文档显式写了 dynamic 仍然尊重文档
+        bodyType: spec.bodyType ?? (spec.type === 'ramp' ? 'static' : 'dynamic'),
       },
     )
     return mesh !== null

@@ -344,6 +344,31 @@ def test_empty_scene_is_rejected(client: TestClient, fake_env: Path, fake_record
     assert response.json()["error"]["code"] == "render_scene_invalid"
 
 
+def test_ramp_only_scene_is_accepted(
+    client: TestClient, fake_env: Path, fake_recorder: FakeRecorder
+):
+    """纯斜坡场景也要能提交：渲染页支持 wedge，白名单不能比它更窄。"""
+    scene = {
+        "id": "s",
+        "objects": [
+            {
+                "uuid": "r1",
+                "type": "ramp",
+                "name": "斜坡",
+                "position": {"x": 0, "y": 0.5, "z": 0},
+                "rotation": {"x": 0, "y": 0, "z": 0},
+                "scale": {"x": 4, "y": 1, "z": 3},
+                "visible": True,
+            }
+        ],
+    }
+
+    body = _submit(client, scene=scene)
+
+    assert body["jobId"]
+    assert len(fake_recorder.calls) == 1
+
+
 def test_scene_without_renderable_objects_is_rejected(
     client: TestClient, fake_env: Path, fake_recorder: FakeRecorder
 ):

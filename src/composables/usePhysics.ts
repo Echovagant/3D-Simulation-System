@@ -3,6 +3,7 @@ import { Object3D, Vector3 } from 'three'
 import * as THREE from 'three'
 import type * as RapierModule from '@dimforge/rapier3d'
 import { loadRapier } from './loadRapier'
+import { WEDGE_VERTICES } from '@/utils/primitiveFactory'
 
 type Rapier = typeof RapierModule
 
@@ -102,6 +103,10 @@ export const calculateVolume = (shape: string, scale: { x: number; y: number; z:
       return (4 / 3) * Math.PI * Math.pow(scale.x / 2, 3)
     case 'cylinder':
       return Math.PI * Math.pow(scale.x / 2, 2) * scale.y
+    case 'convex':
+    case 'ramp':
+      // 楔形是半个 1×1×1 立方体
+      return 0.5 * scale.x * scale.y * scale.z
     default:
       return 1
   }
@@ -337,6 +342,25 @@ export function usePhysics(): PhysicsInstance {
         const heightCyl = physicsData.height || object.scale.y
         shape = engine.ColliderDesc.cylinder(heightCyl * 0.5, radiusCyl)
         break
+      case 'convex':
+      case 'ramp': {
+        // 楔形等凸体：基准顶点逐轴乘缩放后建凸包。
+        // 凸包比 trimesh 更适合可能动态的斜坡，且与编辑器/渲染页同一份数据。
+        const base = physicsData.convexPoints ?? WEDGE_VERTICES
+        const sx = Math.abs(object.scale.x) || 1
+        const sy = Math.abs(object.scale.y) || 1
+        const sz = Math.abs(object.scale.z) || 1
+        const points = new Float32Array(base.length)
+        for (let i = 0; i < base.length; i += 3) {
+          points[i] = base[i] * sx
+          points[i + 1] = base[i + 1] * sy
+          points[i + 2] = base[i + 2] * sz
+        }
+        shape =
+          engine.ColliderDesc.convexHull(points) ??
+          engine.ColliderDesc.cuboid(sx * 0.5, sy * 0.5, sz * 0.5)
+        break
+      }
       default:
         shape = engine.ColliderDesc.cuboid(0.5, 0.5, 0.5)
     }

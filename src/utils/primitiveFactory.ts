@@ -19,17 +19,14 @@ export type PrimitiveType = 'cube' | 'sphere' | 'ramp'
  *
  * 直角三角形截面在 XY 平面：(-0.5,-0.5) → (0.5,-0.5) → (-0.5,0.5)，
  * 斜面从低处 (+x) 升到高处 (−x)，沿 z 拉伸 ±0.5 成三棱柱。
- * 导出给物理侧（trimesh 碰撞体）与渲染页（重建几何）复用——三处共用一份数据，
- * 视觉与碰撞才不会脱节。
+ *
+ * 数据落在 `src/data/wedgeGeometry.json`：前端（编辑器/实验室/渲染页）
+ * 与后端批量仿真（`backend/app/services/simulator.py`）读同一份文件，
+ * 视觉、碰撞与轨迹才不会因为两边各写一份常量而漂移。
  */
-export const WEDGE_VERTICES: readonly number[] = [
-  -0.5, -0.5, -0.5,
-  0.5, -0.5, -0.5,
-  -0.5, 0.5, -0.5,
-  -0.5, -0.5, 0.5,
-  0.5, -0.5, 0.5,
-  -0.5, 0.5, 0.5,
-]
+import wedgeGeometry from '@/data/wedgeGeometry.json'
+
+export const WEDGE_VERTICES: readonly number[] = wedgeGeometry.vertices
 
 /**
  * 楔形索引：2 个三角帽 + 3 个矩形面（各 2 三角）= 8 三角。
@@ -38,16 +35,7 @@ export const WEDGE_VERTICES: readonly number[] = [
  * 算出的法线朝 -z——从 +z 方向看时整个前帽被背面剔除，视觉上就是
  * 「空心斜面」。任何改动都要用 primitiveFactory.test.ts 的逐面法线断言兜住。
  */
-export const WEDGE_INDICES: readonly number[] = [
-  0, 2, 1,
-  3, 4, 5,
-  0, 1, 3,
-  1, 4, 3,
-  0, 3, 2,
-  3, 5, 2,
-  1, 2, 4,
-  2, 5, 4,
-]
+export const WEDGE_INDICES: readonly number[] = wedgeGeometry.indices
 
 /**
  * 楔形渲染几何。

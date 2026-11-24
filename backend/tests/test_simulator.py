@@ -167,6 +167,55 @@ def test_unsupported_type_is_skipped_with_reason():
     assert "finalPosition" not in entry
 
 
+def test_ramp_is_supported_with_convex_collider():
+    """斜坡不再降级：用与前端同一份楔形数据建凸包，正常参与仿真。"""
+    scene = _scene(_obj(uuid="r1", obj_type="ramp", y=0.5, physics={"type": "static", "mass": 0}))
+    sim = simulator.build_world(scene, simulator.SimulationParams())
+
+    assert len(sim.objects) == 1
+    assert sim.objects[0].skipped is None
+    assert sim.objects[0].collider is not None
+
+    run = simulator.run_once(scene, simulator.SimulationParams(steps=30))
+    entry = run["objects"][0]
+    assert "skipped" not in entry
+    assert "finalPosition" in entry
+
+
+def test_world_size_extends_backend_ground():
+    """文档里的 worldSize 必须作用到后端地面，否则 40×40 场景边界外会掉下去。"""
+    cube = _obj(uuid="c1", obj_type="cube", y=2.0)
+    cube["position"] = {"x": 15.0, "y": 2.0, "z": 0.0}
+    scene = _scene(cube)
+    scene["worldSize"] = 40
+
+    run = simulator.run_once(scene, simulator.SimulationParams(steps=120))
+
+    final_y = run["objects"][0]["finalPosition"]["y"]
+    assert final_y > 0.0
+
+
+def test_per_object_friction_and_restitution_are_applied():
+    """逐物体摩擦/弹性要真的落到碰撞体上；全局覆盖仍然优先。"""
+    cube = _obj(
+        uuid="c1",
+        obj_type="cube",
+        physics={"type": "dynamic", "mass": 1, "friction": 0.9, "restitution": 0.3},
+    )
+    sim = simulator.build_world(_scene(cube), simulator.SimulationParams())
+    collider = sim.world.colliders[sim.objects[0].collider]
+
+    assert collider.friction == pytest.approx(0.9)
+    assert collider.restitution == pytest.approx(0.3)
+
+    overridden = simulator.build_world(
+        _scene(cube), simulator.SimulationParams(friction=0.2, restitution=0.1)
+    )
+    overridden_collider = overridden.world.colliders[overridden.objects[0].collider]
+    assert overridden_collider.friction == pytest.approx(0.2)
+    assert overridden_collider.restitution == pytest.approx(0.1)
+
+
 # --------------------------------------------------------------------------
 # 步进与采样
 # --------------------------------------------------------------------------

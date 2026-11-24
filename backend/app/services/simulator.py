@@ -9,28 +9,34 @@
 ============================  ==========================================
 世界重力                       ``(0, gravityY, 0)``，默认 ``-9.81``
 步长                           ``1/60`` 秒（前端是固定步长累加器，步长与帧率无关）
-地面                           固定刚体平移 ``(0, -0.1, 0)`` + ``cuboid(5, 0.1, 5)``
+地面                           固定刚体平移 ``(0, -0.1, 0)`` + ``cuboid(half, 0.1, half)``
+                               ``half = worldSize / 2``（缺省 10×10）
                                → 碰撞体顶面在 ``y=0``，与可见地面齐平
-立方体                         动态刚体 + ``cuboid(halfExtents)``，
+立方体                         动态/静态刚体 + ``cuboid(halfExtents)``，
                                ``halfExtents = (size/2) * |scale|``
-球体                           动态刚体 + ``ball(radius)``，
+球体                           动态/静态刚体 + ``ball(radius)``，
                                ``radius = (size/2) * 三轴 scale 均值``
+斜坡（ramp）                   动态/静态刚体 + ``convex_hull(楔形顶点 * scale)``，
+                               顶点来自 ``src/data/wedgeGeometry.json``
 模型等类型                      **不支持**（后端没有模型文件）→ 跳过并标注原因
 ============================  ==========================================
 
-⚠️ **摩擦/弹性只在被覆盖时才下发**（前端修过一次这个 bug）。
-默认就是 Rapier 的默认值（0.5 / 0.0）——后端不擅自设，
-否则与浏览器对不上。基准测试 ``tests/test_consistency.py`` 锁的就是这件事。
+⚠️ **摩擦/弹性只在文档或全局覆盖里出现时才下发**。
+逐物体 ``physics.friction/restitution`` 优先读取；全局参数仍然覆盖逐物体值。
+两者都没有时用 Rapier 默认值（0.5 / 0.0），后端不擅自设——否则与浏览器对不上。
+基准测试 ``tests/test_consistency.py`` 锁的就是这件事。
 """
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from itertools import product
+from pathlib import Path
 from typing import Any
 
 import rapier3d as rp
@@ -66,7 +72,19 @@ PENETRATION_TOLERANCE = 0.01
 # trace 关闭时的采样间隔：每 10 步 + 最后一步
 SAMPLE_INTERVAL = 10
 
-SUPPORTED_TYPES = ("cube", "sphere")
+SUPPORTED_TYPES = ("cube", "sphere", "ramp")
+
+# 楔形基准顶点/索引：与前端 `src/data/wedgeGeometry.json` 同一份文件。
+# 前后端各写一份常量迟早会漂；这里直接读仓库里的共享数据。
+_WEDGE_GEOMETRY_PATH = Path(__file__).resolve().parents[3] / "src" / "data" / "wedgeGeometry.json"
+
+
+def _load_wedge_geometry() -> tuple[tuple[float, ...], tuple[int, ...]]:
+    data = json.loads(_WEDGE_GEOMETRY_PATH.read_text(encoding="utf-8"))
+    return tuple(float(v) for v in data["vertices"]), tuple(int(i) for i in data["indices"])
+
+
+WEDGE_VERTICES, WEDGE_INDICES = _load_wedge_geometry()
 
 # 前端立方体是 BoxGeometry(1,1,1)、球体是 SphereGeometry(0.5)，
 # 基准尺寸都是 1（碰撞体半长/半径 = size/2）。
@@ -274,15 +292,41 @@ def euler_xyz_to_quaternion(x: float, y: float, z: float) -> tuple[float, float,
     return qx, qy, qz, qw
 
 
+def _unit_or_none(value: Any) -> float | None:
+    """逐物体摩擦/弹性：只接受 0~1 的有限数，非法值不覆盖。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return min(1.0, max(0.0, float(value)))
+
+
 def _collider_builder(
-    shape: str, params: SimulationParams, half_extents: tuple[float, float, float], radius: float
+    shape: str,
+    params: SimulationParams,
+    half_extents: tuple[float, float, float],
+    radius: float,
+    *,
+    points: list[tuple[float, float, float]] | None = None,
+    friction: float | None = None,
+    restitution: float | None = None,
 ) -> Any:
-    """建碰撞体。**摩擦/弹性只在被覆盖时才下发。**"""
+    """建碰撞体。逐物体参数先下发，全局覆盖优先（与前端一致）。"""
     if shape == "cube":
         builder = rp.Collider.cuboid(*half_extents)
+    elif shape == "ramp":
+        try:
+            builder = rp.Collider.convex_hull(points or [])
+        except Exception:
+            # 凸包失败（退化几何等）时退回包围盒，至少不让整个任务失败
+            builder = rp.Collider.cuboid(*half_extents)
     else:
         builder = rp.Collider.ball(radius)
 
+    if friction is not None:
+        builder = builder.friction(friction)
+    if restitution is not None:
+        builder = builder.restitution(restitution)
     if params.friction is not None:
         builder = builder.friction(params.friction)
     if params.restitution is not None:
@@ -309,10 +353,14 @@ def build_world(
     world = rp.PhysicsWorld(gravity=(0.0, params.gravity_y, 0.0))
     world.integration_parameters.dt = params.dt
 
-    # 地面：固定刚体 + 碰撞体，顶面落在 y=0
+    # 地面：固定刚体 + 碰撞体，顶面落在 y=0。
+    # 场地边长读文档里的 worldSize（与编辑器/实验室/渲染页一致）；
+    # 旧文档没有这一项时保持 10×10 的历史默认。
+    world_size = _as_float(scene.get("worldSize"), 10.0) if isinstance(scene, Mapping) else 10.0
+    ground_half = max(1.0, world_size) / 2
     ground_handle = world.add_body(
         rp.RigidBody.fixed(translation=GROUND_TRANSLATION),
-        colliders=[rp.Collider.cuboid(*GROUND_HALF_EXTENTS)],
+        colliders=[rp.Collider.cuboid(ground_half, GROUND_HALF_EXTENTS[1], ground_half)],
     )
     ground_body = world.rigid_bodies[ground_handle]
     ground_collider = list(ground_body.colliders)[0]
@@ -393,13 +441,54 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
     sx, sy, sz = _scale_factors(raw.get("scale"))
     size = _as_float(raw.get("size"), DEFAULT_SIZE)
 
+    # 逐物体摩擦/弹性：文档里有就用，全局覆盖参数仍然优先
+    obj_friction = _unit_or_none(physics.get("friction")) if isinstance(physics, Mapping) else None
+    obj_restitution = (
+        _unit_or_none(physics.get("restitution")) if isinstance(physics, Mapping) else None
+    )
+
     if obj_type == "cube":
         half_extents = (size / 2 * sx, size / 2 * sy, size / 2 * sz)
-        builder = _collider_builder("cube", params, half_extents, 0.0)
+        builder = _collider_builder(
+            "cube",
+            params,
+            half_extents,
+            0.0,
+            friction=obj_friction,
+            restitution=obj_restitution,
+        )
+        half_height = half_extents[1]
+    elif obj_type == "ramp":
+        # 楔形：基准顶点逐轴乘缩放后建凸包（与前端同一份 wedgeGeometry.json）
+        half_extents = (size / 2 * sx, size / 2 * sy, size / 2 * sz)
+        points = [
+            (
+                WEDGE_VERTICES[i] * size * sx,
+                WEDGE_VERTICES[i + 1] * size * sy,
+                WEDGE_VERTICES[i + 2] * size * sz,
+            )
+            for i in range(0, len(WEDGE_VERTICES), 3)
+        ]
+        builder = _collider_builder(
+            "ramp",
+            params,
+            half_extents,
+            0.0,
+            points=points,
+            friction=obj_friction,
+            restitution=obj_restitution,
+        )
         half_height = half_extents[1]
     else:
         radius = size / 2 * (sx + sy + sz) / 3
-        builder = _collider_builder("sphere", params, (0.0, 0.0, 0.0), radius)
+        builder = _collider_builder(
+            "sphere",
+            params,
+            (0.0, 0.0, 0.0),
+            radius,
+            friction=obj_friction,
+            restitution=obj_restitution,
+        )
         half_height = radius
 
     if physics_type == "static":
