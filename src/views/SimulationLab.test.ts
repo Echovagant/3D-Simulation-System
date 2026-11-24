@@ -649,6 +649,19 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
     expect(wrapper.find('.message-toast').text()).toContain('场地 60 × 60 · 黄昏/雨')
   })
 
+  it('实验室可切换时段与天气，摘要与提示同步更新', async () => {
+    const wrapper = await mountLab()
+
+    expect(wrapper.find('.lab-env-summary').text()).toContain('正午 · 晴')
+
+    await wrapper.find('.lab-env-head').trigger('click')
+    await wrapper.findAll('.lab-env-time')[2].trigger('click')
+    await wrapper.findAll('.lab-env-weather')[3].trigger('click')
+
+    expect(wrapper.find('.lab-env-summary').text()).toContain('黄昏 · 雨')
+    expect(wrapper.find('.message-toast').text()).toBe('环境已切换：黄昏/雨')
+  })
+
   it('场地选择器可在 20 / 40 / 60 之间切换', async () => {
     const wrapper = await mountLab()
     const select = wrapper.find('#lab-world-size')

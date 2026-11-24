@@ -207,6 +207,59 @@
           </ul>
         </section>
 
+        <!-- 场景环境：折叠时用一行摘要显示当前时段/天气，展开后可切换 -->
+        <section class="side-section lab-env-section">
+          <button
+            type="button"
+            class="lab-env-head"
+            :aria-expanded="labEnvExpanded"
+            title="切换仿真场景的时段与天气"
+            @click="labEnvExpanded = !labEnvExpanded"
+          >
+            <span class="lab-env-title">场景环境</span>
+            <span class="lab-env-summary">{{ labEnvSummary }}</span>
+            <span class="lab-env-chevron" aria-hidden="true">
+              {{ labEnvExpanded ? '▾' : '▸' }}
+            </span>
+          </button>
+
+          <div v-show="labEnvExpanded" class="lab-env-body">
+            <div class="lab-env-group-label">时段</div>
+            <div class="lab-env-row">
+              <button
+                v-for="item in SCENE_TIME_PRESETS"
+                :key="item.id"
+                type="button"
+                class="lab-env-btn lab-env-time"
+                :class="{ active: labEnvironmentView.timeOfDay === item.id }"
+                :title="item.description"
+                @click="applyLabTime(item.id)"
+              >
+                {{ item.name }}
+              </button>
+            </div>
+
+            <div class="lab-env-group-label">天气</div>
+            <div class="lab-env-row">
+              <button
+                v-for="item in SCENE_WEATHER_PRESETS"
+                :key="item.id"
+                type="button"
+                class="lab-env-btn lab-env-weather"
+                :class="{ active: labEnvironmentView.weather === item.id }"
+                :title="item.description"
+                @click="applyLabWeather(item.id)"
+              >
+                {{ item.name }}
+              </button>
+            </div>
+
+            <p class="lab-env-hint">
+              与场景编辑器同一套时段/天气；切换后天空、太阳、雾与地面立即生效。
+            </p>
+          </div>
+        </section>
+
         <!-- 选中物体信息：上移到右栏第一位 -->
         <section class="side-section">
           <PanelHeader title="选中物体信息" />
@@ -472,6 +525,7 @@ import {
   DEFAULT_SCENE_ENVIRONMENT,
   SCENE_TIME_PRESETS,
   SCENE_WEATHER_PRESETS,
+  getTimeWeatherValues,
   resolveEnvironment,
 } from '@/utils/sceneEnvironment'
 import { normalizeSceneDocument } from '@/utils/sceneDocument'
@@ -560,8 +614,13 @@ const labLights: SceneEnvironmentLightRig = {
   rim: null,
 }
 
-/** 当前生效的环境（默认值或编辑器文档带来的环境） */
-let labEnvironment: SceneEnvironment | null = null
+/** 当前生效的环境（默认值、编辑器文档带来的环境，或实验室里改的时段/天气） */
+const labEnvironment = ref<SceneEnvironment>({ ...DEFAULT_SCENE_ENVIRONMENT })
+/** 环境区默认折叠：右栏已经很长，先把「当前时段/天气」用一行摘要露出来 */
+const labEnvExpanded = ref(false)
+
+/** 给模板与摘要用的补齐值 */
+const labEnvironmentView = computed(() => resolveEnvironment(labEnvironment.value))
 
 /**
  * 「点击施力」：默认关闭，关闭时点击视口只做选中（原行为）。
@@ -787,8 +846,8 @@ const initThree = () => {
   scene.add(gridHelper)
 
   // 默认环境先落一次；物理地面建好后会再应用一次（地面颜色也归环境管）
-  labEnvironment = DEFAULT_SCENE_ENVIRONMENT
-  applyLabEnvironment(labEnvironment)
+  labEnvironment.value = { ...DEFAULT_SCENE_ENVIRONMENT }
+  applyLabEnvironment(labEnvironment.value)
 }
 
 /** 把环境落到实验室场景（与编辑器共用同一份实现） */
@@ -856,7 +915,7 @@ const setLabWorldSize = async (size: SceneWorldSize, options: { refit?: boolean 
     await initPhysics(scene, labGroundOptions())
     alignBodiesToMeshes()
     applyPhysicsParameters()
-    applyLabEnvironment(labEnvironment)
+    applyLabEnvironment(labEnvironment.value)
   }
   if (options.refit !== false) fitCameraToWorld(size)
 }
@@ -875,6 +934,40 @@ const startPlayback = () => {
   lastPhysicsTimestamp = 0
   physicsAccumulator.reset()
   simulationTime.value = 0
+}
+
+/** 环境摘要：折叠时也能一眼看到当前时段/天气 */
+const labEnvSummary = computed(() => {
+  const time =
+    SCENE_TIME_PRESETS.find((item) => item.id === labEnvironmentView.value.timeOfDay)?.name ?? ''
+  const weather =
+    SCENE_WEATHER_PRESETS.find((item) => item.id === labEnvironmentView.value.weather)?.name ?? ''
+  return `${time} · ${weather}`
+})
+
+/**
+ * 实验室侧的环境切换。
+ *
+ * 编辑器送来什么就承接什么；到实验室后也可以直接换时段/天气，
+ * 天空、太阳、雾、地面与阴影立即重算，不需要回编辑器。
+ */
+const setLabTimeWeather = (
+  timeOfDay: (typeof SCENE_TIME_PRESETS)[number]['id'],
+  weather: (typeof SCENE_WEATHER_PRESETS)[number]['id'],
+) => {
+  labEnvironment.value = getTimeWeatherValues(timeOfDay, weather)
+  applyLabEnvironment(labEnvironment.value)
+  const timeName = SCENE_TIME_PRESETS.find((item) => item.id === timeOfDay)?.name ?? ''
+  const weatherName = SCENE_WEATHER_PRESETS.find((item) => item.id === weather)?.name ?? ''
+  displayMessage(`环境已切换：${timeName}/${weatherName}`)
+}
+
+const applyLabTime = (timeOfDay: (typeof SCENE_TIME_PRESETS)[number]['id']) => {
+  setLabTimeWeather(timeOfDay, labEnvironmentView.value.weather)
+}
+
+const applyLabWeather = (weather: (typeof SCENE_WEATHER_PRESETS)[number]['id']) => {
+  setLabTimeWeather(labEnvironmentView.value.timeOfDay, weather)
 }
 
 // 渲染循环
@@ -1192,7 +1285,7 @@ const resetSimulation = async () => {
     await initPhysics(scene, labGroundOptions())
     alignBodiesToMeshes()
     applyPhysicsParameters()
-    applyLabEnvironment(labEnvironment)
+    applyLabEnvironment(labEnvironment.value)
   }
 }
 
@@ -1384,7 +1477,7 @@ const loadPreset = async (presetId: string) => {
   await initPhysics(scene, labGroundOptions())
   alignBodiesToMeshes()
   applyPhysicsParameters()
-  applyLabEnvironment(labEnvironment)
+  applyLabEnvironment(labEnvironment.value)
 
   simulationTime.value = 0
   selectedPreset.value = presetId
@@ -1472,8 +1565,8 @@ const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
   applyPhysicsParameters()
 
   // 环境与镜头一并承接：这是「送到实验室」与直接进实验室的区别
-  labEnvironment = doc.environment ?? DEFAULT_SCENE_ENVIRONMENT
-  applyLabEnvironment(labEnvironment)
+  labEnvironment.value = doc.environment ?? { ...DEFAULT_SCENE_ENVIRONMENT }
+  applyLabEnvironment(labEnvironment.value)
   if (!applyDocumentCamera(doc.camera)) fitCameraToWorld(docWorldSize)
 
   simulationTime.value = 0
@@ -1908,7 +2001,7 @@ const initializePhysicsWorld = async () => {
   applyPhysicsParameters()
 
   // 地面已就绪：把环境（含地面色）与取景落一次
-  applyLabEnvironment(labEnvironment)
+  applyLabEnvironment(labEnvironment.value)
   fitCameraToWorld(worldSize.value)
 }
 
@@ -2455,6 +2548,90 @@ onMounted(() => {
 /* 右栏内容区块：统一的纵向节奏（标题走 PanelHeader） */
 .side-section {
   margin-bottom: 25px;
+}
+
+/* 场景环境：折叠时一行摘要，展开后是时段/天气两组小按钮 */
+.lab-env-section {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.lab-env-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: none;
+  color: var(--text-1);
+  cursor: pointer;
+}
+
+.lab-env-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lab-env-summary {
+  margin-left: auto;
+  color: var(--accent-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lab-env-chevron {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.lab-env-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.lab-env-group-label {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.lab-env-row {
+  display: flex;
+  gap: 4px;
+}
+
+.lab-env-btn {
+  flex: 1 1 0;
+  padding: 4px 2px;
+  background: transparent;
+  color: var(--text-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lab-env-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.4);
+  color: var(--accent);
+}
+
+.lab-env-btn:hover:not(.active) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+
+.lab-env-hint {
+  margin: 2px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 /* 「全局批量生效」警示标签：小字 --accent-2，挂在环境设置标题旁（从 InfoTip 升级而来） */
