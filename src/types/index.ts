@@ -134,16 +134,37 @@ export interface SceneCamera {
 /** 环境预设：中性 / 工作室 / 夜景 */
 export type SceneEnvironmentPreset = 'neutral' | 'studio' | 'night'
 
+/** 一天中的时段：决定太阳高度、色温与天空底色 */
+export type SceneTimeOfDay = 'dawn' | 'noon' | 'dusk' | 'night'
+
+/** 天气：决定直射光占比、雾、地面与阴影强度 */
+export type SceneWeather = 'clear' | 'cloudy' | 'overcast' | 'rain' | 'fog'
+
 /**
  * 场景的环境与灯光。
  *
  * 全部字段可选：旧文档没有这一项时用编辑器默认观感（见 utils/sceneEnvironment.ts）。
  * 只有用户真正调过的字段才需要写进文档，缺省不写。
  * 颜色一律是 `#rrggbb` 字符串，强度是无单位倍数。
+ *
+ * 新模型把「时段 × 天气」作为主入口；旧的 preset 字段仍然保留，
+ * 用于读取改造前保存的场景文档。
  */
 export interface SceneEnvironment {
   preset?: SceneEnvironmentPreset
-  /** 背景色（`#rrggbb`） */
+  /** 时段（清晨 / 正午 / 黄昏 / 夜晚） */
+  timeOfDay?: SceneTimeOfDay
+  /** 天气（晴 / 多云 / 阴 / 雨 / 雾） */
+  weather?: SceneWeather
+  /** 太阳方位角（度，0~360）：0 指向 +Z，顺时针增加 */
+  sunAzimuth?: number
+  /** 太阳高度角（度，-10~90）：决定影子长度 */
+  sunElevation?: number
+  /** 天空顶部颜色（`#rrggbb`），与 skyBottom 组成垂直渐变 */
+  skyTop?: string
+  /** 天空底部颜色（`#rrggbb`） */
+  skyBottom?: string
+  /** 背景色（`#rrggbb`）：无渐变时的兜底色 */
   background?: string
   fogEnabled?: boolean
   /** 雾色（`#rrggbb`） */
@@ -161,6 +182,14 @@ export interface SceneEnvironment {
   fillIntensity?: number
   /** 轮廓光强度 */
   rimIntensity?: number
+  /** 半球光强度 */
+  hemisphereIntensity?: number
+  /** 阴影浓度（0~1）：阴天/雨天自动变淡 */
+  shadowIntensity?: number
+  /** 地面颜色（`#rrggbb`） */
+  groundColor?: string
+  /** 地面粗糙度（0~1）：雨天更光滑 */
+  groundRoughness?: number
 }
 
 /** 场景文档：可持久化、可分享的场景表示 */

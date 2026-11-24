@@ -11,15 +11,31 @@
     </button>
 
     <div v-show="!collapsed" class="env-body">
-      <div class="env-presets" role="group" aria-label="环境预设">
+      <div class="env-group-label">时段</div>
+      <div class="env-presets" role="group" aria-label="时段">
         <button
-          v-for="preset in presets"
+          v-for="preset in timePresets"
           :key="preset.id"
           type="button"
           class="env-preset"
-          :class="{ active: environment.preset === preset.id }"
+          :class="{ active: environment.timeOfDay === preset.id }"
           :title="preset.description"
-          @click="applyPreset(preset.id)"
+          @click="applyTime(preset.id)"
+        >
+          {{ preset.name }}
+        </button>
+      </div>
+
+      <div class="env-group-label">天气</div>
+      <div class="env-weather" role="group" aria-label="天气">
+        <button
+          v-for="preset in weatherPresets"
+          :key="preset.id"
+          type="button"
+          class="env-weather-btn"
+          :class="{ active: environment.weather === preset.id }"
+          :title="preset.description"
+          @click="applyWeather(preset.id)"
         >
           {{ preset.name }}
         </button>
@@ -121,8 +137,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
-import { SCENE_ENVIRONMENT_PRESETS } from '@/utils/sceneEnvironment'
-import type { SceneEnvironment, SceneEnvironmentPreset } from '@/types'
+import {
+  SCENE_TIME_PRESETS,
+  SCENE_WEATHER_PRESETS,
+} from '@/utils/sceneEnvironment'
+import type { SceneEnvironment, SceneTimeOfDay, SceneWeather } from '@/types'
 
 const store = useSceneEditorStore()
 
@@ -130,13 +149,15 @@ const store = useSceneEditorStore()
 const collapsed = ref(true)
 
 const environment = computed(() => store.environment)
-const presets = SCENE_ENVIRONMENT_PRESETS
+const timePresets = SCENE_TIME_PRESETS
+const weatherPresets = SCENE_WEATHER_PRESETS
 
 const SLIDERS = [
   { key: 'ambientIntensity', label: '环境光', min: 0, max: 1.5, step: 0.01 },
   { key: 'sunIntensity', label: '主光', min: 0, max: 4, step: 0.05 },
   { key: 'fillIntensity', label: '补光', min: 0, max: 3, step: 0.05 },
   { key: 'rimIntensity', label: '轮廓光', min: 0, max: 3, step: 0.05 },
+  { key: 'shadowIntensity', label: '阴影', min: 0, max: 1, step: 0.01 },
 ] as const
 
 type SliderKey = (typeof SLIDERS)[number]['key']
@@ -145,8 +166,12 @@ type FogDistanceKey = 'fogNear' | 'fogFar'
 
 const inputValue = (event: Event): string => (event.target as HTMLInputElement).value
 
-const applyPreset = (preset: SceneEnvironmentPreset) => {
-  store.applyEnvironmentPreset(preset)
+const applyTime = (timeOfDay: SceneTimeOfDay) => {
+  store.applyTimeWeather(timeOfDay, environment.value.weather)
+}
+
+const applyWeather = (weather: SceneWeather) => {
+  store.applyTimeWeather(environment.value.timeOfDay, weather)
 }
 
 const updateIntensity = (key: SliderKey, event: Event) => {
@@ -206,30 +231,46 @@ const reset = () => {
   padding-top: 8px;
 }
 
-.env-presets {
-  display: flex;
-  gap: 6px;
+.env-group-label {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.2;
 }
 
-.env-preset {
+.env-presets,
+.env-weather {
+  display: flex;
+  gap: 4px;
+}
+
+.env-preset,
+.env-weather-btn {
   flex: 1 1 0;
-  padding: 5px 8px;
+  padding: 5px 4px;
   background-color: transparent;
   color: var(--text-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   cursor: pointer;
   font-size: 12px;
+  white-space: nowrap;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.env-preset.active {
+.env-weather-btn {
+  padding: 4px 2px;
+  font-size: 11px;
+}
+
+.env-preset.active,
+.env-weather-btn.active {
   background-color: var(--accent-soft);
   border-color: rgba(var(--accent-rgb), 0.4);
   color: var(--accent);
 }
 
-.env-preset:hover:not(.active) {
+.env-preset:hover:not(.active),
+.env-weather-btn:hover:not(.active) {
   background-color: var(--bg-hover);
   border-color: var(--border-strong);
   color: var(--text-1);

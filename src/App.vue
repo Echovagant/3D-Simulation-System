@@ -204,8 +204,16 @@ onMounted(() => {
   // 添加点击事件监听，用于关闭侧边栏
   document.addEventListener('click', handleOutsideClick)
   // 「几何空间」背景：函数曲面线框 + 立方体阵列（30fps 节流、隐藏暂停、reduced-motion 静帧）
+  //
+  // 背景是纯装饰：WebGL 不可用（硬件加速关闭、驱动异常）时它不能把整个应用
+  // 的挂载流程带崩——否则路由页面的 onMounted 都不会执行，页面只剩加载态。
   if (bgCanvas.value) {
-    bgHandle = mountGeometryBackground(bgCanvas.value)
+    try {
+      bgHandle = mountGeometryBackground(bgCanvas.value)
+    } catch (error) {
+      console.warn('[App] 背景渲染初始化失败，已跳过装饰背景', error)
+      bgHandle = null
+    }
   }
   // 空闲预热 Rapier wasm：仿真实验室/场景编辑器首开免等引擎下载。
   // 动态 import 发生在浏览器空闲时，不占首屏带宽与 LCP。

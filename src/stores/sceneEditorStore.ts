@@ -14,6 +14,8 @@ import type {
   SceneEnvironment,
   SceneEnvironmentPreset,
   SceneIndexEntry,
+  SceneTimeOfDay,
+  SceneWeather,
   SceneMaterialSettings,
   SceneObject,
 } from '@/types'
@@ -39,6 +41,7 @@ import {
 import {
   diffSceneEnvironment,
   getEnvironmentPresetValues,
+  getTimeWeatherValues,
   normalizeSceneEnvironment,
   resolveEnvironment,
   type ResolvedSceneEnvironment,
@@ -269,9 +272,19 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     environment.value = resolveEnvironment()
   }
 
-  /** 套用预设 */
+  /** 套用旧预设（读取改造前的场景文档时仍可用） */
   const applyEnvironmentPreset = (preset: SceneEnvironmentPreset) => {
     environment.value = getEnvironmentPresetValues(preset)
+  }
+
+  /**
+   * 套用「时段 × 天气」：两个按钮组共用这一入口。
+   *
+   * 每次都会写出一整份完整环境（背景/雾/灯光/地面/阴影），
+   * 再在这个基础上允许滑杆微调；避免「只换了按钮、渲染层没跟上」。
+   */
+  const applyTimeWeather = (timeOfDay: SceneTimeOfDay, weather: SceneWeather) => {
+    environment.value = getTimeWeatherValues(timeOfDay, weather)
   }
 
   /**
@@ -1710,6 +1723,7 @@ export const useSceneEditorStore = defineStore('useSceneEditorStore', () => {
     setEnvironment,
     resetEnvironment,
     applyEnvironmentPreset,
+    applyTimeWeather,
     /** 资源中心带过来的待应用材质预设 id（sessionStorage 兜底） */
     pendingMaterialId,
     setPendingMaterialId,

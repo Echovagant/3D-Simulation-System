@@ -3,7 +3,7 @@
     <!-- 初始化加载态：Rapier 是运行时加载的 WASM，加载与建世界期间盖全屏（对齐 SceneEditor 的 overlay 标准） -->
     <div v-if="initLoading" class="loading-overlay">
       <div class="loading-spinner"></div>
-      <p>仿真实验室初始化中...</p>
+      <p>{{ initStage }}</p>
     </div>
 
     <!-- 初始化失败：给出错误信息与重试入口，不再静默黑屏 -->
@@ -73,6 +73,22 @@
                 label="关于仿真速度"
                 text="速度调到 5× 会不稳吗？不会：物理步长恒为 1/60 秒，倍率只改每秒推进步数；单帧最多补 5 步，多余的积压会被丢弃。"
               />
+            </div>
+          </div>
+
+          <div class="toolbar-group">
+            <div class="speed-control">
+              <label for="lab-world-size">场地:</label>
+              <select
+                id="lab-world-size"
+                :value="worldSize"
+                title="切换仿真场地大小（与场景编辑器同一档位）"
+                @change="handleWorldSizeChange"
+              >
+                <option v-for="size in SCENE_WORLD_SIZES" :key="size" :value="size">
+                  {{ size }} × {{ size }}
+                </option>
+              </select>
             </div>
           </div>
 
@@ -220,6 +236,67 @@
                 {{ selectedObject.rotation?.y?.toFixed(2) }},
                 {{ selectedObject.rotation?.z?.toFixed(2) }})</span
               >
+            </div>
+
+            <!-- 逐物体物理：编辑器不再提供这些入口，刚体参数统一在实验室编辑 -->
+            <div class="object-physics">
+              <div class="object-physics-title">逐物体物理</div>
+              <div class="parameter-item">
+                <label for="lab-obj-type">刚体:</label>
+                <select
+                  id="lab-obj-type"
+                  :value="selectedPhysicsType"
+                  @change="onSelectedPhysicsTypeChange"
+                >
+                  <option value="dynamic">动态</option>
+                  <option value="static">静态</option>
+                  <option value="kinematic">运动学</option>
+                </select>
+              </div>
+              <div class="parameter-item">
+                <label for="lab-obj-mass">质量:</label>
+                <input
+                  id="lab-obj-mass"
+                  type="number"
+                  min="0.01"
+                  step="0.1"
+                  :value="selectedPhysicsMass"
+                  @change="onSelectedMassChange"
+                />
+              </div>
+              <div class="parameter-item">
+                <label for="lab-obj-friction">摩擦:</label>
+                <input
+                  id="lab-obj-friction"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  :value="selectedPhysicsFriction"
+                  @change="onSelectedFrictionChange"
+                />
+                <span class="object-physics-value">
+                  {{ selectedPhysicsFriction.toFixed(2) }}
+                </span>
+              </div>
+              <div class="parameter-item">
+                <label for="lab-obj-restitution">弹性:</label>
+                <input
+                  id="lab-obj-restitution"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  :value="selectedPhysicsRestitution"
+                  @change="onSelectedRestitutionChange"
+                />
+                <span class="object-physics-value">
+                  {{ selectedPhysicsRestitution.toFixed(2) }}
+                </span>
+              </div>
+              <p class="object-physics-hint">
+                只作用于当前选中物体；下方「环境设置」里的摩擦/弹性是全局批量覆盖。
+              </p>
             </div>
           </div>
         </section>
@@ -387,7 +464,16 @@ import { usePhysics } from '@/composables/usePhysics'
 import { simulationConfig } from '@/config/simulation'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
+import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
+import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
+import { applySceneEnvironmentToThree, type SceneEnvironmentLightRig } from '@/utils/sceneEnvironmentApply'
+import {
+  DEFAULT_SCENE_ENVIRONMENT,
+  SCENE_TIME_PRESETS,
+  SCENE_WEATHER_PRESETS,
+  resolveEnvironment,
+} from '@/utils/sceneEnvironment'
 import { normalizeSceneDocument } from '@/utils/sceneDocument'
 import {
   applyClickImpulse,
@@ -395,7 +481,12 @@ import {
   getImpulseMagnitude,
   type ImpulseStrength,
 } from '@/utils/objectImpulse'
-import type { SceneDocument, SceneDocumentObject, SceneIndexEntry } from '@/types'
+import type {
+  SceneDocument,
+  SceneDocumentObject,
+  SceneEnvironment,
+  SceneIndexEntry,
+} from '@/types'
 
 // 引入状态管理
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
@@ -445,6 +536,33 @@ const messageTimeout = ref<number | null>(null)
 const selectedObject = ref<Object3D | null>(null)
 const fps = ref(0)
 
+/** 选中物体的逐物体物理参数（只在实验室可编辑） */
+const selectedPhysicsType = ref<'dynamic' | 'static' | 'kinematic'>('dynamic')
+const selectedPhysicsMass = ref(1)
+const selectedPhysicsFriction = ref(0.5)
+const selectedPhysicsRestitution = ref(0.2)
+
+/**
+ * 实验室场地边长。
+ *
+ * 与场景编辑器共用 20 / 40 / 60 三档：从编辑器送来的场景会按文档里的
+ * worldSize 切换；普通进入实验室时保持 20（既有演示的默认口径）。
+ */
+const worldSize = ref<SceneWorldSize>(20)
+let gridHelper: THREE.GridHelper | null = null
+
+/** 环境灯光引用：与编辑器共用同一套应用逻辑 */
+const labLights: SceneEnvironmentLightRig = {
+  ambient: null,
+  hemisphere: null,
+  sun: null,
+  fill: null,
+  rim: null,
+}
+
+/** 当前生效的环境（默认值或编辑器文档带来的环境） */
+let labEnvironment: SceneEnvironment | null = null
+
 /**
  * 「点击施力」：默认关闭，关闭时点击视口只做选中（原行为）。
  *
@@ -462,6 +580,8 @@ const impulseCount = ref(0)
  */
 const initLoading = ref(true)
 const initError = ref('')
+/** 初始化阶段文案：卡住时用户能看到「卡在哪一步」 */
+const initStage = ref('初始化 3D 视图…')
 
 /** 右栏重面板 tab：「批量仿真 | 服务端渲染 | 运行记录」三选一；v-show 保挂载，后端探测与轮询状态不丢 */
 const backendTab = ref<'batch' | 'render' | 'history'>('batch')
@@ -513,6 +633,7 @@ const {
   updatePhysicsParameters,
   removeRigidBody,
   ready,
+  getRapierModule,
 } = usePhysics()
 
 /**
@@ -585,7 +706,9 @@ const refreshSavedScenes = () => {
 
 // 初始化 Three.js
 const initThree = () => {
-  if (!viewportRef.value) return
+  if (!viewportRef.value) {
+    throw new Error('3D 视口尚未挂载')
+  }
 
   // 创建场景
   scene = new Scene()
@@ -611,6 +734,9 @@ const initThree = () => {
   })
   renderer.setSize(viewportRef.value.clientWidth, viewportRef.value.clientHeight, false)
   renderer.setPixelRatio(window.devicePixelRatio)
+  // 与编辑器/渲染页同一套色彩管线：ACES + sRGB + 柔和阴影
+  applyCinematicRenderer(renderer)
+  renderer.shadowMap.enabled = true
   viewportRef.value.appendChild(renderer.domElement)
 
   // 初始化 Raycaster 和鼠标向量
@@ -631,27 +757,124 @@ const initThree = () => {
     labFraming.target.z,
   )
 
-  // 添加光源
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6)
-  scene.add(ambientLight)
+  // 添加光源：与编辑器同一套三点布光 + 半球光，环境才能原样承接
+  labLights.ambient = new THREE.AmbientLight(0xffffff, 0.16)
+  scene.add(labLights.ambient)
 
-  const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8)
-  directionalLight.position.set(10, 20, 10)
-  scene.add(directionalLight)
+  labLights.hemisphere = new THREE.HemisphereLight(0xa9c8ff, 0x1d232b, 0.55)
+  scene.add(labLights.hemisphere)
 
-  const pointLight = new THREE.PointLight(0xffffff, 0.5)
-  pointLight.position.set(-10, 10, -10)
-  scene.add(pointLight)
+  labLights.sun = new THREE.DirectionalLight(0xfff1dc, 2.0)
+  labLights.sun.castShadow = true
+  labLights.sun.shadow.mapSize.width = 2048
+  labLights.sun.shadow.mapSize.height = 2048
+  labLights.sun.shadow.bias = -0.0004
+  labLights.sun.shadow.normalBias = 0.02
+  labLights.sun.position.set(12, 24, 12)
+  scene.add(labLights.sun)
+  scene.add(labLights.sun.target)
 
-  // 添加网格辅助线
-  // 网格线比物理地面（0x2c3e50）亮一档才读得出「这是地板」；
-  // 配色与 AI 演武场保持一致，两个 3D 页面看起来是同一套。
-  const gridHelper = new THREE.GridHelper(20, 20, 0x6f7c8c, 0x39414f)
+  labLights.fill = new THREE.DirectionalLight(0x8fb4ff, 0.65)
+  labLights.fill.position.set(-16, 12, -14)
+  scene.add(labLights.fill)
+
+  labLights.rim = new THREE.DirectionalLight(0x9fc6ff, 0.7)
+  labLights.rim.position.set(-6, 20, -26)
+  scene.add(labLights.rim)
+
+  // 网格与编辑器同一份口径：主/次网格线颜色一致，场地尺寸跟着 worldSize 走
+  gridHelper = createGrid(worldSize.value)
   scene.add(gridHelper)
 
-  // 添加坐标轴辅助线
-  const axesHelper = new THREE.AxesHelper(5)
-  scene.add(axesHelper)
+  // 默认环境先落一次；物理地面建好后会再应用一次（地面颜色也归环境管）
+  labEnvironment = DEFAULT_SCENE_ENVIRONMENT
+  applyLabEnvironment(labEnvironment)
+}
+
+/** 把环境落到实验室场景（与编辑器共用同一份实现） */
+const applyLabEnvironment = (raw: SceneEnvironment | null | undefined) => {
+  if (!scene) return
+  applySceneEnvironmentToThree(scene, labLights, raw, {
+    worldSize: worldSize.value,
+    ground: scene.getObjectByName('Ground'),
+  })
+}
+
+/** 物理地面与编辑器同尺寸：地面边长 = worldSize */
+const labGroundOptions = () => ({
+  ground: {
+    halfExtents: { x: worldSize.value / 2, y: 0.5, z: worldSize.value / 2 },
+    color: 0x2c3e50,
+    opacity: 0.8,
+  },
+})
+
+/** 重建网格：场地切换时网格必须与地面同尺寸 */
+const rebuildLabGrid = (size = worldSize.value) => {
+  if (!scene) return
+  if (gridHelper) {
+    scene.remove(gridHelper)
+    gridHelper.geometry.dispose()
+    ;(gridHelper.material as THREE.Material).dispose()
+    gridHelper = null
+  }
+  gridHelper = createGrid(size)
+  scene.add(gridHelper)
+}
+
+/** 按场地边长取景：20 用既有 labFraming，40/60 等比后退 */
+const fitCameraToWorld = (size: number) => {
+  if (!camera || !orbitControls) return
+  const scale = size / 20
+  camera.position.set(
+    labFraming.position.x,
+    labFraming.position.y * scale,
+    labFraming.position.z * scale,
+  )
+  camera.fov = labFraming.fov
+  camera.updateProjectionMatrix()
+  orbitControls.target.set(labFraming.target.x, labFraming.target.y, labFraming.target.z)
+  orbitControls.update()
+}
+
+/** 应用场景文档里的镜头；没有镜头时返回 false，由调用方按场地取景 */
+const applyDocumentCamera = (cameraSpec: SceneDocument['camera']): boolean => {
+  if (!cameraSpec || !camera || !orbitControls) return false
+  camera.position.set(cameraSpec.position.x, cameraSpec.position.y, cameraSpec.position.z)
+  camera.fov = cameraSpec.fov ?? labFraming.fov
+  camera.updateProjectionMatrix()
+  orbitControls.target.set(cameraSpec.target.x, cameraSpec.target.y, cameraSpec.target.z)
+  orbitControls.update()
+  return true
+}
+
+/** 切换场地：重建网格 + 物理地面 + 环境地面色，并按新场地取景 */
+const setLabWorldSize = async (size: SceneWorldSize, options: { refit?: boolean } = {}) => {
+  worldSize.value = size
+  rebuildLabGrid(size)
+  if (scene) {
+    await initPhysics(scene, labGroundOptions())
+    alignBodiesToMeshes()
+    applyPhysicsParameters()
+    applyLabEnvironment(labEnvironment)
+  }
+  if (options.refit !== false) fitCameraToWorld(size)
+}
+
+const handleWorldSizeChange = async (event: Event) => {
+  const size = normalizeWorldSize(Number((event.target as HTMLSelectElement).value))
+  if (size === worldSize.value) return
+  displayMessage(`正在切换场地到 ${size} × ${size}…`)
+  await setLabWorldSize(size)
+  displayMessage(`场地已切换为 ${size} × ${size}`)
+}
+
+/** 交接成功后自动开跑：用户点「送到实验室」就是来看仿真的，不该再点一次播放 */
+const startPlayback = () => {
+  isPlaying.value = true
+  lastPhysicsTimestamp = 0
+  physicsAccumulator.reset()
+  simulationTime.value = 0
 }
 
 // 渲染循环
@@ -961,20 +1184,110 @@ const resetSimulation = async () => {
   // 移除所有物理物体
   clearPhysicsObjects()
 
-  // 重新初始化物理世界
-  await initPhysics(scene)
-  alignBodiesToMeshes()
-  applyPhysicsParameters()
-
-  // 重新加载当前场景
+  // 重新加载当前场景（loadPreset 内部会按场地重建物理世界）
   if (selectedPreset.value) {
     await loadPreset(selectedPreset.value)
   } else {
     createDemoScene()
-    await initPhysics(scene)
+    await initPhysics(scene, labGroundOptions())
     alignBodiesToMeshes()
     applyPhysicsParameters()
+    applyLabEnvironment(labEnvironment)
   }
+}
+
+/** 把选中对象的物理参数回填到右栏表单 */
+const syncSelectedPhysics = () => {
+  const physics = selectedObject.value?.userData?.physics
+  selectedPhysicsType.value = physics?.type ?? 'dynamic'
+  selectedPhysicsMass.value = physics?.mass ?? 1
+  selectedPhysicsFriction.value = physics?.friction ?? 0.5
+  selectedPhysicsRestitution.value = physics?.restitution ?? 0.2
+}
+
+watch(selectedObject, syncSelectedPhysics, { immediate: true })
+
+const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
+
+/**
+ * 逐物体物理参数编辑。
+ *
+ * 编辑器已经不再提供这些入口；实验室是刚体的唯一权威：
+ * 类型切换走 setBodyType 并清速度，质量/摩擦/弹性直接写碰撞体。
+ */
+const updateSelectedPhysics = (patch: {
+  type?: 'dynamic' | 'static' | 'kinematic'
+  mass?: number
+  friction?: number
+  restitution?: number
+}) => {
+  const object = selectedObject.value
+  const physics = object?.userData?.physics
+  const body = physics?.body
+  const collider = physics?.collider
+  if (!object || !physics || !body || !collider) {
+    displayMessage('该物体没有可编辑的刚体')
+    return
+  }
+
+  if (patch.type && patch.type !== physics.type) {
+    const engine = getRapierModule()
+    if (engine) {
+      const target =
+        patch.type === 'static'
+          ? engine.RigidBodyType.Fixed
+          : patch.type === 'kinematic'
+            ? engine.RigidBodyType.KinematicPositionBased
+            : engine.RigidBodyType.Dynamic
+      if (body.bodyType() !== target) {
+        body.setBodyType(target, true)
+        body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+        body.setAngvel({ x: 0, y: 0, z: 0 }, true)
+      }
+    }
+    physics.type = patch.type
+  }
+
+  if (patch.mass !== undefined) {
+    const mass = Math.max(0.01, patch.mass)
+    collider.setMass(mass)
+    physics.mass = mass
+  }
+  if (patch.friction !== undefined) {
+    const friction = clamp01(patch.friction)
+    collider.setFriction(friction)
+    physics.friction = friction
+  }
+  if (patch.restitution !== undefined) {
+    const restitution = clamp01(patch.restitution)
+    collider.setRestitution(restitution)
+    physics.restitution = restitution
+  }
+
+  syncSelectedPhysics()
+  displayMessage('已更新选中物体的物理参数')
+}
+
+const onSelectedPhysicsTypeChange = (event: Event) => {
+  const value = (event.target as HTMLSelectElement).value
+  if (value === 'static' || value === 'kinematic' || value === 'dynamic') {
+    updateSelectedPhysics({ type: value })
+  }
+}
+
+const onSelectedMassChange = (event: Event) => {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(value)) updateSelectedPhysics({ mass: value })
+}
+
+const onSelectedFrictionChange = (event: Event) => {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(value)) updateSelectedPhysics({ friction: value })
+}
+
+const onSelectedRestitutionChange = (event: Event) => {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(value)) updateSelectedPhysics({ restitution: value })
 }
 
 // 删除选中物体
@@ -1046,6 +1359,11 @@ const loadPreset = async (presetId: string) => {
     return
   }
 
+  // 预设按 20×20 编排：切回 20 场地，避免从 40/60 的交接场景进来时预设缩成一小块
+  worldSize.value = 20
+  rebuildLabGrid(20)
+  fitCameraToWorld(20)
+
   // 移除现有物体
   clearPhysicsObjects()
 
@@ -1062,10 +1380,11 @@ const loadPreset = async (presetId: string) => {
     })
   })
 
-  // 初始化物理
-  await initPhysics(scene)
+  // 初始化物理：地面尺寸跟着场地走
+  await initPhysics(scene, labGroundOptions())
   alignBodiesToMeshes()
   applyPhysicsParameters()
+  applyLabEnvironment(labEnvironment)
 
   simulationTime.value = 0
   selectedPreset.value = presetId
@@ -1093,12 +1412,12 @@ const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => 
   model.userData = {
     isPhysicsObject: true,
     physics: {
-      type: 'dynamic',
+      type: objData.physics?.type ?? 'dynamic',
       shape: 'box',
       halfExtents: { x: size.x * 0.5, y: size.y * 0.5, z: size.z * 0.5 },
-      mass: 1,
-      friction: 0.5,
-      restitution: 0.2,
+      mass: objData.physics?.mass ?? 1,
+      friction: objData.physics?.friction ?? 0.5,
+      restitution: objData.physics?.restitution ?? 0.2,
     },
   }
 
@@ -1112,9 +1431,12 @@ const addModelToLab = async (objData: SceneDocumentObject): Promise<boolean> => 
  * 「从编辑器加载」与「只读分享回放」共用这一条路径——
  * 两边必须是同一套加载语义，否则分享出去的演示就不是同一回事。
  */
-const applySceneDocument = async (
-  doc: { name: string; objects: SceneDocumentObject[] },
-): Promise<void> => {
+const applySceneDocument = async (doc: SceneDocument): Promise<void> => {
+  // 场地先跟文档对齐：40/60 的场景不能落在 20×20 的地面上（边界外的物体会直接掉下去）
+  const docWorldSize = normalizeWorldSize(doc.worldSize ?? worldSize.value)
+  worldSize.value = docWorldSize
+  rebuildLabGrid(docWorldSize)
+
   // 移除现有物体
   clearPhysicsObjects()
 
@@ -1136,18 +1458,27 @@ const applySceneDocument = async (
       physics: {
         type: objData.physics?.type ?? 'dynamic',
         mass: objData.physics?.mass ?? 1,
-        friction: 0.5,
-        restitution: 0.2,
+        // 逐物体摩擦/弹性必须原样承接：以前这里写死 0.5 / 0.2，
+        // 编辑器里调好的参数到了实验室全被抹掉。
+        friction: objData.physics?.friction ?? 0.5,
+        restitution: objData.physics?.restitution ?? 0.2,
       },
     })
   }
 
-  // 初始化物理
-  await initPhysics(scene)
+  // 初始化物理：地面尺寸跟着文档里的场地走
+  await initPhysics(scene, labGroundOptions())
   alignBodiesToMeshes()
   applyPhysicsParameters()
 
+  // 环境与镜头一并承接：这是「送到实验室」与直接进实验室的区别
+  labEnvironment = doc.environment ?? DEFAULT_SCENE_ENVIRONMENT
+  applyLabEnvironment(labEnvironment)
+  if (!applyDocumentCamera(doc.camera)) fitCameraToWorld(docWorldSize)
+
   simulationTime.value = 0
+  // 交接/加载场景后直接开跑：用户是来看仿真的，不应该再点一次播放
+  startPlayback()
 }
 
 /**
@@ -1190,7 +1521,12 @@ const LAB_HANDOFF_KEY = 'lab-handoff-scene'
 /** 最近一次从编辑器接收的场景文档：记录运行时作为来源，复现时直接重建 */
 let handoffDocument: SceneDocument | null = null
 
-const consumeHandoffScene = async (): Promise<void> => {
+/**
+ * 消费编辑器交接场景。
+ *
+ * 返回是否真的接收成功：初始化流程据此决定「自动开跑」还是保留演示场景。
+ */
+const consumeHandoffScene = async (): Promise<boolean> => {
   const handoffRequested = route.query?.from === 'editor'
 
   let raw: string | null = null
@@ -1200,7 +1536,7 @@ const consumeHandoffScene = async (): Promise<void> => {
     // 隐私模式等场景下 sessionStorage 可能直接抛错
     console.warn('[SimulationLab] 读取编辑器交接场景失败', error)
     if (handoffRequested) displayMessage('读取编辑器交接场景失败：浏览器会话存储不可用')
-    return
+    return false
   }
 
   if (!raw) {
@@ -1208,7 +1544,7 @@ const consumeHandoffScene = async (): Promise<void> => {
     if (handoffRequested) {
       displayMessage('没有找到编辑器交接的场景，请回到场景编辑器重新点「送到实验室」')
     }
-    return
+    return false
   }
 
   let parsed: unknown
@@ -1217,19 +1553,19 @@ const consumeHandoffScene = async (): Promise<void> => {
   } catch (error) {
     console.warn('[SimulationLab] 编辑器交接场景解析失败', error)
     displayMessage('编辑器交接场景解析失败：不是合法的 JSON')
-    return
+    return false
   }
 
   const envelope = (parsed ?? null) as { document?: unknown } | null
   if (!envelope || !envelope.document) {
     displayMessage('编辑器交接场景缺少 document 字段，无法加载')
-    return
+    return false
   }
 
   const result = normalizeSceneDocument(envelope.document)
   if (!result.ok) {
     displayMessage(`编辑器交接场景校验失败：${result.error}`)
-    return
+    return false
   }
 
   try {
@@ -1238,7 +1574,7 @@ const consumeHandoffScene = async (): Promise<void> => {
     console.warn('[SimulationLab] 加载编辑器交回的场景失败', error)
     reportError(error, '/simulation-lab')
     displayMessage('加载编辑器交回的场景失败')
-    return
+    return false
   }
 
   handoffDocument = result.document
@@ -1248,9 +1584,19 @@ const consumeHandoffScene = async (): Promise<void> => {
   } catch (error) {
     console.warn('[SimulationLab] 清理编辑器交接 key 失败', error)
   }
+  // 把承接结果说清楚：物体数、场地与环境——用户能立刻确认「送过来的就是这份」
+  const environment = resolveEnvironment(result.document.environment)
+  const timeName =
+    SCENE_TIME_PRESETS.find((item) => item.id === environment.timeOfDay)?.name ??
+    environment.timeOfDay
+  const weatherName =
+    SCENE_WEATHER_PRESETS.find((item) => item.id === environment.weather)?.name ??
+    environment.weather
   displayMessage(
-    `已接收编辑器场景：${result.document.name}（${result.document.objects.length} 个物体）`,
+    `已接收编辑器场景：${result.document.name}（${result.document.objects.length} 个物体）` +
+      ` · 场地 ${worldSize.value} × ${worldSize.value} · ${timeName}/${weatherName}`,
   )
+  return true
 }
 
 // ===================== 运行记录与复现 =====================
@@ -1374,7 +1720,7 @@ const replayRun = async (run: ExperimentRun): Promise<void> => {
 // 链接即演示：/simulation-lab/share/<sceneId> 从后端拉场景（跨设备可达），
 // 物理逐帧确定性——重放 = 从零重建世界再跑一遍，结果与首跑逐位一致。
 const shareInfo = ref<{ id: string; name: string } | null>(null)
-let shareDocument: { name: string; objects: SceneDocumentObject[] } | null = null
+let shareDocument: SceneDocument | null = null
 
 const loadShareScene = async (sceneId: string): Promise<void> => {
   try {
@@ -1547,26 +1893,29 @@ const displayMessage = (msg: string) => {
  * 中途任何一步失败都算初始化失败，整段可重跑（error-overlay 的重试按钮从这里重新执行）。
  */
 const initializePhysicsWorld = async () => {
+  if (!scene) throw new Error('3D 场景尚未初始化')
+
   // 等待物理引擎初始化
   await ready()
 
-  // 初始化物理
-  await initPhysics(scene)
+  // 初始化物理：地面尺寸与场地一致
+  await initPhysics(scene, labGroundOptions())
 
   // 加载默认场景
   createDemoScene()
-  await initPhysics(scene)
+  await initPhysics(scene, labGroundOptions())
   alignBodiesToMeshes()
   applyPhysicsParameters()
+
+  // 地面已就绪：把环境（含地面色）与取景落一次
+  applyLabEnvironment(labEnvironment)
+  fitCameraToWorld(worldSize.value)
 }
 
 /** 初始化成功后的收尾（渲染循环与路由监听只注册一次；重试成功时也走这里） */
 const startLabRuntime = () => {
   // 场景编辑器里保存过的场景（「从编辑器加载」用）
   refreshSavedScenes()
-
-  // 接收场景编辑器的交接场景：物理世界已就绪；成功/失败都通过消息条说清楚
-  void consumeHandoffScene()
 
   // 启动渲染循环
   render()
@@ -1599,24 +1948,56 @@ const startLabRuntime = () => {
   )
 }
 
-/** 物理初始化：失败时给出错误信息并上报遥测，不再静默黑屏 */
+/** 初始化超时：任何一步挂起都不允许页面永远转圈 */
+const INIT_TIMEOUT_MS = 15000
+let initTimedOut = false
+
+/** 初始化全流程：3D 视图 → 物理引擎 → 接收交接场景 → 启动渲染 */
 const runInitSequence = async () => {
   initLoading.value = true
   initError.value = ''
+  initTimedOut = false
+  initStage.value = '准备 3D 视图…'
+
+  const timer = window.setTimeout(() => {
+    if (!initLoading.value) return
+    initTimedOut = true
+    initError.value = `初始化超时（${INIT_TIMEOUT_MS / 1000} 秒）：${
+      initStage.value
+    }没有完成。请检查浏览器硬件加速是否开启，或刷新后重试。`
+    initLoading.value = false
+  }, INIT_TIMEOUT_MS)
+
   try {
+    if (!scene || !renderer) {
+      initStage.value = '创建 3D 视图…'
+      initThree()
+    }
+    if (initTimedOut) return
+
+    initStage.value = '加载物理引擎…'
     await initializePhysicsWorld()
+    if (initTimedOut) return
+
+    initStage.value = '接收编辑器场景…'
+    const handoffApplied = await consumeHandoffScene()
+    if (initTimedOut) return
+
+    startLabRuntime()
+    // applySceneDocument 内部已经 startPlayback；这里只兜底「没有交接但带着
+    // ?from=editor 进来」的情况——保持演示场景，让用户自己点播放。
+    if (handoffApplied) startPlayback()
   } catch (error) {
-    console.warn('[SimulationLab] 物理引擎初始化失败', error)
+    console.warn('[SimulationLab] 初始化失败', error)
     reportError(error, '/simulation-lab')
     initError.value =
       error instanceof Error && error.message
-        ? `物理引擎初始化失败：${error.message}`
-        : '物理引擎初始化失败，请检查网络后重试'
-    return
+        ? `初始化失败：${error.message}`
+        : '初始化失败，请检查浏览器硬件加速或网络后重试'
   } finally {
-    initLoading.value = false
+    window.clearTimeout(timer)
+    if (!initTimedOut) initLoading.value = false
   }
-  startLabRuntime()
 }
 
 /** 重试入口：error-overlay 的重试按钮，重跑整段初始化 */
@@ -1626,8 +2007,19 @@ const retryInit = async () => {
 
 // 生命周期
 onMounted(async () => {
-  // 初始化 Three.js
-  initThree()
+  try {
+    // 初始化 Three.js：WebGL 上下文创建失败必须走错误浮层，
+    // 不能把异常抛在 mounted 里——那样 initLoading 会永远停在 true。
+    initThree()
+  } catch (error) {
+    console.warn('[SimulationLab] 3D 视图初始化失败', error)
+    reportError(error, '/simulation-lab')
+    initLoading.value = false
+    initError.value =
+      '3D 视图初始化失败：浏览器没能创建 WebGL 上下文。' +
+      '请开启硬件加速（或更新显卡驱动）后点「重试」。'
+    return
+  }
 
   // 添加鼠标点击事件监听
   if (renderer) {
@@ -1664,9 +2056,18 @@ onUnmounted(() => {
     clearPhysicsObjects()
   }
 
-  // 清理渲染器
+  // 释放网格
+  if (gridHelper) {
+    gridHelper.geometry.dispose()
+    ;(gridHelper.material as THREE.Material).dispose()
+    gridHelper = null
+  }
+
+  // 清理渲染器：dispose() 不会归还 WebGL 上下文，必须显式 forceContextLoss，
+  // 否则实验室 → 编辑器来回切会不断累积上下文。
   if (renderer) {
     renderer.dispose()
+    renderer.forceContextLoss?.()
   }
 })
 
@@ -1883,6 +2284,16 @@ onMounted(() => {
   width: 80px;
   flex-shrink: 0;
   accent-color: var(--accent);
+}
+
+.speed-control select {
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-inset);
+  color: var(--text-1);
+  font-size: 13px;
+  color-scheme: dark;
 }
 
 /* 点击施力：开关 + 力度 + 计数，与速度控件同一行高，不抢主工具栏的视觉权重 */
@@ -2221,6 +2632,59 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
+}
+
+/* 逐物体物理：选中物体信息区的下半段，与只读信息用分隔线隔开 */
+.object-physics {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.object-physics-title {
+  margin-bottom: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.object-physics .parameter-item {
+  margin-bottom: 8px;
+}
+
+.object-physics .parameter-item label {
+  min-width: 56px;
+  font-size: 12px;
+}
+
+.object-physics select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-inset);
+  color: var(--text-1);
+  font-size: 12px;
+  color-scheme: dark;
+}
+
+.object-physics .parameter-item input[type='number'] {
+  width: 72px;
+}
+
+.object-physics-value {
+  flex: 0 0 34px;
+  text-align: right;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.object-physics-hint {
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .object-property span:first-child {

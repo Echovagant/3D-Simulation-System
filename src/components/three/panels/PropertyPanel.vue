@@ -208,64 +208,7 @@
         </div>
       </div>
 
-      <!-- 物理参数：刚体类型 + 质量 / 摩擦 / 弹性。写回 Rapier，不只是界面数字 -->
-      <div class="transform-group">
-        <span class="group-title">物理</span>
-        <label class="physics-select">
-          <span class="axis-name">刚体</span>
-          <select :value="physicsType" @change="handlePhysicsTypeChange">
-            <option value="dynamic">动态</option>
-            <option value="static">静态</option>
-            <option v-if="physicsType === 'kinematic'" value="kinematic">运动学</option>
-          </select>
-        </label>
-        <div class="axis-grid">
-          <label class="axis-field">
-            <span class="axis-name">质量</span>
-            <input
-              type="number"
-              step="0.1"
-              min="0.01"
-              :value="physicsMass"
-              @input="handlePhysicsMassInput"
-              @change="commit(updatePhysics)"
-              @focus="startEditing"
-              @blur="stopEditing"
-              placeholder="质量"
-            />
-          </label>
-          <label class="axis-field">
-            <span class="axis-name">摩擦</span>
-            <input
-              type="number"
-              step="0.05"
-              min="0"
-              max="1"
-              :value="physicsFriction"
-              @input="handlePhysicsFrictionInput"
-              @change="commit(updatePhysics)"
-              @focus="startEditing"
-              @blur="stopEditing"
-              placeholder="摩擦"
-            />
-          </label>
-          <label class="axis-field">
-            <span class="axis-name">弹性</span>
-            <input
-              type="number"
-              step="0.05"
-              min="0"
-              max="1"
-              :value="physicsRestitution"
-              @input="handlePhysicsRestitutionInput"
-              @change="commit(updatePhysics)"
-              @focus="startEditing"
-              @blur="stopEditing"
-              placeholder="弹性"
-            />
-          </label>
-        </div>
-      </div>
+      <!-- 物理参数不在这里：编辑器是定格布景，刚体/质量/摩擦/弹性统一到实验室编辑 -->
 
       <!-- 材质：颜色 + 金属度 / 粗糙度（滑杆与数字双向），预设下拉一次填好三值 -->
       <div class="transform-group material-group">
@@ -384,7 +327,7 @@
 
       <div class="scene-summary">
         <span>场地 {{ store.worldSize }} × {{ store.worldSize }}</span>
-        <span>物理 {{ simulationLabel }}</span>
+        <span>布景 · 定格</span>
       </div>
       <p class="object-browser-tip">
         拖动时按住 Shift 吸附 0.5 米网格；Ctrl+Z 撤销，Ctrl+Y 重做。
@@ -471,12 +414,6 @@ const typeLabel = (type) => {
   return type
 }
 
-const simulationLabel = computed(() => {
-  // 工具栏的播放/暂停切换的是 isPlaying：按钮叫「暂停模拟」，状态就写「已暂停」
-  if (!store.simulationState.isPlaying || store.simulationState.isPaused) return '已暂停'
-  return '运行中'
-})
-
 // 使用ref来存储属性值，避免计算属性的setter循环
 const objectName = ref('')
 const positionX = ref(0)
@@ -488,11 +425,6 @@ const rotationZ = ref(0)
 const scaleX = ref(1)
 const scaleY = ref(1)
 const scaleZ = ref(1)
-// 物理参数：刚体类型 / 质量 / 摩擦 / 弹性
-const physicsType = ref('dynamic')
-const physicsMass = ref(1)
-const physicsFriction = ref(0.5)
-const physicsRestitution = ref(0.2)
 // 材质参数：颜色 / 金属度 / 粗糙度 / 当前预设（空串表示自定义）
 const materialColor = ref('#ffffff')
 const materialMetalness = ref(DEFAULT_MATERIAL_METALNESS)
@@ -578,26 +510,6 @@ const handleScaleZInput = (event) => {
   scaleZ.value = Number(event.target.value)
 }
 
-const handlePhysicsTypeChange = (event) => {
-  physicsType.value = event.target.value
-  commit(updatePhysics)
-}
-
-const handlePhysicsMassInput = (event) => {
-  startEditing()
-  physicsMass.value = Number(event.target.value)
-}
-
-const handlePhysicsFrictionInput = (event) => {
-  startEditing()
-  physicsFriction.value = Number(event.target.value)
-}
-
-const handlePhysicsRestitutionInput = (event) => {
-  startEditing()
-  physicsRestitution.value = Number(event.target.value)
-}
-
 // 材质输入：手动改任一参数即视为「自定义」，预设下拉回到空选项
 const handleMaterialColorInput = (event) => {
   startEditing()
@@ -662,10 +574,6 @@ const syncFormFromObject = (force = false) => {
     scaleX.value = 1
     scaleY.value = 1
     scaleZ.value = 1
-    physicsType.value = 'dynamic'
-    physicsMass.value = 1
-    physicsFriction.value = 0.5
-    physicsRestitution.value = 0.2
     materialColor.value = '#ffffff'
     materialMetalness.value = DEFAULT_MATERIAL_METALNESS
     materialRoughness.value = DEFAULT_MATERIAL_ROUGHNESS
@@ -695,12 +603,6 @@ const syncFormFromObject = (force = false) => {
 
   // 同步名称
   objectName.value = newObj.name || ''
-
-  // 同步物理参数（读 store 的静态记录，不碰 mesh.userData：面板每帧的开销要可控）
-  physicsType.value = newObj.physics?.type ?? 'dynamic'
-  physicsMass.value = newObj.physics?.mass ?? 1
-  physicsFriction.value = newObj.physics?.friction ?? 0.5
-  physicsRestitution.value = newObj.physics?.restitution ?? 0.2
 
   // 同步材质：颜色来自 store 的 color，金属度 / 粗糙度缺省时按默认材质显示
   materialColor.value = toHexColorString(newObj.color ?? 0xffffff)
@@ -798,51 +700,11 @@ const updateScale = () => {
   })
 }
 
-/** 物理系数的显示口径：0~1；非法输入回落到默认值 */
+/** 材质系数的显示口径：0~1；非法输入回落到默认值 */
 const clampUnitInterval = (value, fallback) => {
   const num = Number(value)
   if (!Number.isFinite(num)) return fallback
   return Math.min(1, Math.max(0, num))
-}
-
-// 更新物理参数：写回 store，由 useSceneEditor 落到 Rapier 的碰撞体与刚体上
-const updatePhysics = () => {
-  if (!selectedObject.value) return
-
-  const { uuid, physics } = selectedObject.value
-  const rawMass = Number(physicsMass.value)
-  const mass = Number.isFinite(rawMass) && rawMass > 0 ? rawMass : 1
-  const friction = clampUnitInterval(physicsFriction.value, 0.5)
-  const restitution = clampUnitInterval(physicsRestitution.value, 0.2)
-  const type =
-    physicsType.value === 'static'
-      ? 'static'
-      : physicsType.value === 'kinematic'
-        ? 'kinematic'
-        : 'dynamic'
-  const shape =
-    physics?.shape ??
-    (selectedObject.value.type === 'cube'
-      ? 'box'
-      : selectedObject.value.type === 'sphere'
-        ? 'sphere'
-        : 'mesh')
-
-  // 界面立即回到规范化后的值，避免输入 3 后显示还是 3、实际存的是 1
-  physicsMass.value = mass
-  physicsFriction.value = friction
-  physicsRestitution.value = restitution
-
-  store.updateObject(uuid, {
-    physics: {
-      ...(physics ?? {}),
-      type,
-      shape,
-      mass,
-      friction,
-      restitution,
-    },
-  })
 }
 
 /**
@@ -972,33 +834,6 @@ h3 {
 }
 
 .axis-field input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
-/* 物理组：刚体类型独占一行，质量/摩擦/弹性复用三列网格 */
-.physics-select {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.physics-select select {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 6px 7px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  font-size: 13px;
-  color: var(--text-1);
-  background-color: var(--bg-inset);
-  color-scheme: dark;
-  box-sizing: border-box;
-}
-
-.physics-select select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);

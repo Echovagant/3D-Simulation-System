@@ -10,7 +10,7 @@
   <a href="https://rapier.rs/"><img alt="Rapier3D 0.21.0" src="https://img.shields.io/badge/Rapier3D-0.21.0-f47d21?logo=rust&logoColor=000000"></a>
   <a href="https://vite.dev/"><img alt="Vite 8.3.8" src="https://img.shields.io/badge/Vite-8.3.8-646cff?logo=vite&logoColor=646cff"></a>
   <a href="https://www.typescriptlang.org/"><img alt="TypeScript 5.8.3" src="https://img.shields.io/badge/TypeScript-5.8.3-3178c6?logo=typescript&logoColor=3178c6"></a>
-  <img alt="104 test files / 1016 cases" src="https://img.shields.io/badge/test-104%20files%20%2F%201016%20cases-16a34a?logo=vitest&logoColor=fd9714">
+  <img alt="104 test files / 1018 cases" src="https://img.shields.io/badge/test-104%20files%20%2F%201018%20cases-16a34a?logo=vitest&logoColor=fd9714">
   <img alt="15 build gates" src="https://img.shields.io/badge/build%20gates-15%20passed-16a34a?logo=githubactions&logoColor=2088ff">
   <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-FF6101?logo=apache&logoColor=FF6101"></a>
 </p>
@@ -24,7 +24,7 @@
 <table>
   <tr>
     <td align="center"><b>14.52 KB</b><br><sub>入口 chunk · 上限 1.5 MB</sub></td>
-    <td align="center"><b>1016</b><br><sub>测试用例 · 104 个文件</sub></td>
+    <td align="center"><b>1018</b><br><sub>测试用例 · 104 个文件</sub></td>
     <td align="center"><b>15</b><br><sub>构建闸门 · 全绿</sub></td>
     <td align="center"><b>4</b><br><sub>后端闸门 · ruff/mypy/pytest</sub></td>
   </tr>
@@ -68,11 +68,11 @@
 <tr>
 <td width="33%" valign="top" align="center">
 <b>🛠️ 场景编辑器</b><br><br>
-<sub>拖拽放置基本体与模型，属性面板改完立刻写回刚体与碰撞体；内置 7 个精选场景（含 AI 生成作品），每个都带镜头与配色</sub>
+<sub>定格布景：拖拽放置基本体与模型后位置保持不变；时段 × 天气驱动天空、太阳、雾与地面，布好景一键送到实验室</sub>
 </td>
 <td width="33%" valign="top" align="center">
 <b>🔬 仿真实验室</b><br><br>
-<sub>固定步长刚体物理，仿真速度与帧率解耦，预设场景一键切换</sub>
+<sub>固定步长刚体物理；承接编辑器的场地、镜头、环境与逐物体物理，20/40/60 场地一键切换</sub>
 </td>
 <td width="33%" valign="top" align="center">
 <b>🤖 AI 实验室</b><br><br>
@@ -121,7 +121,7 @@
 <div align="center">
 <table>
 <tr>
-  <td width="33%" align="center"><img src="docs/screenshots/scene-editor.png" alt="场景编辑器" width="100%"><br><sub>场景编辑器 · 摆放物体，属性面板改完立刻写回刚体</sub></td>
+  <td width="33%" align="center"><img src="docs/screenshots/scene-editor.png" alt="场景编辑器" width="100%"><br><sub>场景编辑器 · 定格摆位，环境与灯光实时预览</sub></td>
   <td width="33%" align="center"><img src="docs/screenshots/simulation-lab.png" alt="仿真实验室" width="100%"><br><sub>仿真实验室 · 固定步长物理 + 批量仿真 + 服务端渲染</sub></td>
   <td width="33%" align="center"><img src="docs/screenshots/model-library.png" alt="资源中心 · 模型" width="100%"><br><sub>资源中心 · 模型 · 24 个模型全部可加载</sub></td>
 </tr>
@@ -198,7 +198,7 @@ npm run preview    # 预览生产产物
 | --- | --- |
 | `npm run dev` | 开发服务器 |
 | `npm run build` | 类型检查 + 构建 + 测试 + 15 道闸门 |
-| `npm test` | Vitest 全量用例（104 个测试文件 / 1016 个用例） |
+| `npm test` | Vitest 全量用例（104 个测试文件 / 1018 个用例） |
 | `npm run verify:all` | 单独跑全部闸门 |
 | `npm run verify:backend` | 后端闸门：ruff + 格式 + mypy + pytest |
 | `npm run verify:api-contract` | 校验 API 契约文档与后端代码一致 |

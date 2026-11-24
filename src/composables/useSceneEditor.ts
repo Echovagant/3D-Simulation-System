@@ -21,10 +21,9 @@ import {
 import { planSpawnPosition } from '../utils/spawnPlanner'
 import { RENDER_POWER_PREFERENCE } from '../config/rendering'
 import { createFixedStepAccumulator } from '../utils/fixedStepAccumulator'
-import { DEFAULT_SCENE_ENVIRONMENT, resolveEnvironment } from '../utils/sceneEnvironment'
+import { applySceneEnvironmentToThree, fitDirectionalShadow } from '../utils/sceneEnvironmentApply'
 import {
   applyCinematicRenderer,
-  applySceneAtmosphere,
   createGrid,
   SCENE_PRESENTATION,
 } from '../config/scenePresentation'
@@ -172,8 +171,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   let groundRigidBody: RigidBody | null = null
   let gridHelper: THREE.GridHelper | null = null
   let sunLight: THREE.DirectionalLight | null = null
-  // 环境与灯光面板要实时改的灯：主光之外的三盏在这里留引用
+  // 环境与灯光面板要实时改的灯：主光之外的几盏在这里留引用
   let ambientLight: THREE.AmbientLight | null = null
+  let hemisphereLight: THREE.HemisphereLight | null = null
   let fillLight: THREE.DirectionalLight | null = null
   let rimLight: THREE.DirectionalLight | null = null
 
@@ -213,7 +213,6 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
       // 创建场景核心对象
       scene = new THREE.Scene()
-      applySceneAtmosphere(scene, currentWorldSize)
 
       // 使用默认尺寸，后续会通过Viewport组件更新
       const defaultWidth = 800
@@ -242,8 +241,6 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
       // 添加光源
       addLights(currentWorldSize)
-      // 灯光建好后立刻套上当前环境：重新进入编辑器时要沿用上次调好的灯光
-      applyEnvironment(store.environment)
 
       // 添加辅助工具
       addHelpers(currentWorldSize)
@@ -256,6 +253,9 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
       // 创建地面
       createGround(currentWorldSize)
+
+      // 环境要在地面建好之后应用：地面颜色/粗糙度也归环境管
+      applyEnvironment(store.environment)
 
       // 绑定事件
       bindEvents()
@@ -278,18 +278,6 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   // 重新初始化
   const reinit = () => {
     return initEditor()
-  }
-
-  /** 阴影相机范围跟着场地走：默认 ±5 的阴影相机在 40×40 场地上只覆盖中心一小块 */
-  const fitShadowCamera = (light: THREE.DirectionalLight, size: number): void => {
-    const half = size / 2 + 2
-    light.shadow.camera.left = -half
-    light.shadow.camera.right = half
-    light.shadow.camera.top = half
-    light.shadow.camera.bottom = -half
-    light.shadow.camera.near = 0.5
-    light.shadow.camera.far = size * 4
-    light.shadow.camera.updateProjectionMatrix()
   }
 
   /**
@@ -324,12 +312,12 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     )
     scene.add(ambientLight)
 
-    const hemisphere = new THREE.HemisphereLight(
+    hemisphereLight = new THREE.HemisphereLight(
       SCENE_PRESENTATION.hemiSky,
       SCENE_PRESENTATION.hemiGround,
       SCENE_PRESENTATION.hemiIntensity,
     )
-    scene.add(hemisphere)
+    scene.add(hemisphereLight)
 
     const directionalLight = new THREE.DirectionalLight(
       SCENE_PRESENTATION.keyLight,
@@ -342,7 +330,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     // 阴影偏移：斜面上的自阴影（阴影痤疮）靠这两项压掉
     directionalLight.shadow.bias = -0.0004
     directionalLight.shadow.normalBias = 0.02
-    fitShadowCamera(directionalLight, size)
+    fitDirectionalShadow(directionalLight, size)
     scene.add(directionalLight)
     scene.add(directionalLight.target)
     sunLight = directionalLight
@@ -362,52 +350,26 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   }
 
   /**
-   * 应用环境与灯光（面板、场景加载共用的唯一入口）。
+   * 应用环境与灯光（面板、场景加载、场景切换共用的唯一入口）。
    *
-   * 只改「环境该管的东西」：背景色、雾、四盏灯的强度与主光颜色。
-   * 阴影范围 / 灯光位置 / 相机都不动——那些归 initEditor 与 setWorldSize，
-   * 在这里顺手改会让「切场地」和「改灯光」互相打架。
+   * 天空/雾/太阳位置与色温/半球光/地面/阴影浓度统一交给
+   * `applySceneEnvironmentToThree`——实验室与渲染页用的是同一份实现。
    */
   const applyEnvironment = (raw: SceneEnvironment | null | undefined): boolean => {
     if (!scene) return false
 
-    const environment = resolveEnvironment(raw)
-
-    // 先回到统一口径（垂直渐变背景 + 按场地换算的雾），再按环境覆盖：
-    // 默认背景下保留渐变，只有用户显式换了背景色才改成纯色。
-    applySceneAtmosphere(scene, currentWorldSize)
-    if (environment.background !== DEFAULT_SCENE_ENVIRONMENT.background) {
-      scene.background = new THREE.Color(environment.background)
-    }
-    if (environment.fogEnabled) {
-      // 默认雾距按场地边长换算：用户没调过雾时保留 applySceneAtmosphere 的结果，
-      // 换 20 / 60 场地雾景才不会突然贴脸或消失。
-      const defaultFog =
-        environment.fogColor === DEFAULT_SCENE_ENVIRONMENT.fogColor &&
-        environment.fogNear === DEFAULT_SCENE_ENVIRONMENT.fogNear &&
-        environment.fogFar === DEFAULT_SCENE_ENVIRONMENT.fogFar
-      if (!defaultFog) {
-        const fogColor = new THREE.Color(environment.fogColor).getHex()
-        if (scene.fog instanceof THREE.Fog) {
-          scene.fog.color.setHex(fogColor)
-          scene.fog.near = environment.fogNear
-          scene.fog.far = environment.fogFar
-        } else {
-          scene.fog = new THREE.Fog(fogColor, environment.fogNear, environment.fogFar)
-        }
-      }
-    } else {
-      scene.fog = null
-    }
-
-    if (ambientLight) ambientLight.intensity = environment.ambientIntensity
-    if (sunLight) {
-      sunLight.intensity = environment.sunIntensity
-      sunLight.color.set(environment.sunColor)
-    }
-    if (fillLight) fillLight.intensity = environment.fillIntensity
-    if (rimLight) rimLight.intensity = environment.rimIntensity
-
+    applySceneEnvironmentToThree(
+      scene,
+      {
+        ambient: ambientLight,
+        hemisphere: hemisphereLight,
+        sun: sunLight,
+        fill: fillLight,
+        rim: rimLight,
+      },
+      raw,
+      { worldSize: currentWorldSize, ground: groundMesh },
+    )
     return true
   }
 
@@ -515,12 +477,6 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
     if (!scene) return false
 
-    // 背景与雾跟着场地走：40 的雾挂在 60 的场地上会把远处结构提前吃掉
-    applySceneAtmosphere(scene, size)
-    // 环境（尤其是雾距）是用户显式调过的：场地切换后重新套一遍，
-    // 否则 applySceneAtmosphere 会把它按场地比例重置掉。
-    applyEnvironment(store.environment)
-
     if (gridHelper) {
       scene.remove(gridHelper)
       gridHelper.geometry.dispose()
@@ -531,14 +487,11 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     gridHelper = createGrid(size)
     scene.add(gridHelper)
 
-    if (sunLight) {
-      sunLight.position.set(size * 0.28, size * 0.62, size * 0.32)
-      fitShadowCamera(sunLight, size)
-    }
-
     if (controls) controls.maxDistance = size * 2.5
 
     createGround(size)
+    // 地面重建后重新应用环境：地面颜色/粗糙度、雾距、太阳距离与阴影范围都按新场地走
+    applyEnvironment(store.environment)
     return true
   }
 
@@ -1619,14 +1572,18 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     }
     sunLight = null
     ambientLight = null
+    hemisphereLight = null
     fillLight = null
     rimLight = null
     if (scene) {
       scene.clear()
       scene = null
     }
-    // 注意：这里不再移除renderer.domElement，因为它可能在Viewport组件中
+    // 注意：这里不再移除renderer.domElement，因为它可能在Viewport组件中。
+    // dispose() 只是释放 three 侧资源，WebGL 上下文要显式 forceContextLoss 才会归还；
+    // 否则「编辑器 → 实验室」连续创建上下文时，低配机可能拿不到新的 context。
     renderer?.dispose()
+    renderer?.forceContextLoss?.()
     renderer = null
     camera = null
     controls?.dispose()

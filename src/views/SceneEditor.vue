@@ -183,8 +183,11 @@ const handleInitError = (err: string) => {
 const handleSceneInitSuccess = () => {
   errorMessage.value = ''
 
-  // 启用物理模拟
-  sceneStore.togglePlayState()
+  // 布景模式：不启动物理。
+  // 编辑器只负责「摆位/外观/构图」，重力、摩擦、碰撞都归实验室；
+  // 这里显式把播放状态钉在 false，避免进入页面就自动开跑。
+  sceneStore.simulationState.isPlaying = false
+  sceneStore.simulationState.isPaused = false
 
   // 加载动画保底可见：不足最短时长则补足后再收起遮罩
   const remain = LOADING_MIN_MS - (Date.now() - loadingStartedAt)

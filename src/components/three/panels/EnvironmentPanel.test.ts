@@ -27,28 +27,45 @@ describe('EnvironmentPanel', () => {
     wrapper.unmount()
   })
 
-  it('默认折叠；展开后显示三套预设、四根强度滑杆与重置按钮', async () => {
+  it('默认折叠；展开后显示四个时段、五种天气、五根滑杆与重置按钮', async () => {
     // v-show 的折叠态用内联 display 判断（jsdom 对脱离文档的节点不重算 computed style）
     expect(wrapper.find<HTMLElement>('.env-body').element.style.display).toBe('none')
 
     await expand()
 
     expect(wrapper.find<HTMLElement>('.env-body').element.style.display).toBe('')
-    expect(wrapper.findAll('.env-preset')).toHaveLength(3)
-    expect(wrapper.findAll('.env-slider')).toHaveLength(4)
+    expect(wrapper.findAll('.env-preset')).toHaveLength(4)
+    expect(wrapper.findAll('.env-weather-btn')).toHaveLength(5)
+    expect(wrapper.findAll('.env-slider')).toHaveLength(5)
     expect(wrapper.find('.env-reset').exists()).toBe(true)
   })
 
-  it('点击预设按钮套用整套环境并高亮当前预设', async () => {
+  it('点击时段按钮套用整套环境并高亮当前时段', async () => {
     await expand()
 
     const presets = wrapper.findAll('.env-preset')
-    await presets[2].trigger('click')
+    await presets[3].trigger('click')
     await nextTick()
 
-    expect(store.environment.preset).toBe('night')
-    expect(store.environment.background).toBe('#070a10')
-    expect(wrapper.findAll('.env-preset')[2].classes()).toContain('active')
+    expect(store.environment.timeOfDay).toBe('night')
+    expect(store.environment.sunColor).toBe('#b9d0ff')
+    expect(store.environment.skyTop).toBe('#05070d')
+    expect(wrapper.findAll('.env-preset')[3].classes()).toContain('active')
+  })
+
+  it('点击天气按钮会在当前时段上叠加天气修正', async () => {
+    await expand()
+
+    const weathers = wrapper.findAll('.env-weather-btn')
+    await weathers[3].trigger('click')
+    await nextTick()
+
+    expect(store.environment.weather).toBe('rain')
+    expect(store.environment.sunIntensity).toBeLessThan(DEFAULT_SCENE_ENVIRONMENT.sunIntensity)
+    expect(store.environment.groundRoughness).toBeLessThan(
+      DEFAULT_SCENE_ENVIRONMENT.groundRoughness,
+    )
+    expect(wrapper.findAll('.env-weather-btn')[3].classes()).toContain('active')
   })
 
   it('拖动主光滑杆实时写回 store', async () => {

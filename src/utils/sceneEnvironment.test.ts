@@ -4,6 +4,7 @@ import {
   SCENE_ENVIRONMENT_PRESETS,
   diffSceneEnvironment,
   getEnvironmentPresetValues,
+  getTimeWeatherValues,
   isDefaultSceneEnvironment,
   normalizeSceneEnvironment,
   resolveEnvironment,
@@ -62,6 +63,43 @@ describe('环境预设', () => {
     expect(night.sunIntensity).toBeLessThan(DEFAULT_SCENE_ENVIRONMENT.sunIntensity)
     expect(night.sunColor).toBe('#b9d0ff')
     expect(night.rimIntensity).toBeGreaterThan(DEFAULT_SCENE_ENVIRONMENT.rimIntensity)
+  })
+})
+
+describe('时段 × 天气', () => {
+  it('四种时段都会改变太阳高度/色温/天空底色', () => {
+    const dawn = getTimeWeatherValues('dawn', 'clear')
+    const noon = getTimeWeatherValues('noon', 'clear')
+    const dusk = getTimeWeatherValues('dusk', 'clear')
+    const night = getTimeWeatherValues('night', 'clear')
+
+    expect(dawn.sunElevation).toBeLessThan(noon.sunElevation)
+    expect(dusk.sunElevation).toBeLessThan(dawn.sunElevation)
+    expect(noon.sunColor).toBe('#fff1dc')
+    expect(dusk.sunColor).toBe('#ff9a5a')
+    expect(night.sunIntensity).toBeLessThan(noon.sunIntensity)
+    expect(new Set([dawn.skyTop, noon.skyTop, dusk.skyTop, night.skyTop]).size).toBe(4)
+  })
+
+  it('天气会压低直射光与阴影，雨雾把雾距拉近', () => {
+    const clear = getTimeWeatherValues('noon', 'clear')
+    const overcast = getTimeWeatherValues('noon', 'overcast')
+    const rain = getTimeWeatherValues('noon', 'rain')
+    const fog = getTimeWeatherValues('noon', 'fog')
+
+    expect(overcast.sunIntensity).toBeLessThan(clear.sunIntensity)
+    expect(overcast.shadowIntensity).toBeLessThan(clear.shadowIntensity)
+    expect(rain.groundRoughness).toBeLessThan(clear.groundRoughness)
+    expect(rain.fogNear).toBeLessThan(clear.fogNear)
+    expect(fog.fogFar).toBeLessThan(clear.fogFar)
+  })
+
+  it('夜晚叠加阴天时，灰天空会按时段压暗', () => {
+    const noonOvercast = getTimeWeatherValues('noon', 'overcast')
+    const nightOvercast = getTimeWeatherValues('night', 'overcast')
+
+    expect(nightOvercast.skyTop).not.toBe(noonOvercast.skyTop)
+    expect(nightOvercast.sunIntensity).toBeLessThan(noonOvercast.sunIntensity)
   })
 })
 

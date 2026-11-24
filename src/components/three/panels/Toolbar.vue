@@ -1,21 +1,7 @@
 <template>
   <div class="toolbar">
-    <!-- 场景控制按钮组 -->
+    <!-- 场景控制按钮组：布景模式没有播放/重置，只保留取景与检查 -->
     <div class="toolbar-group">
-      <button
-        class="toolbar-btn"
-        @click="handlePlayPause"
-        :title="isPlaying ? '暂停预览' : '开始预览'"
-      >
-        <i class="fas" :class="isPlaying ? 'fa-pause' : 'fa-play'"></i>
-      </button>
-      <button
-        class="toolbar-btn"
-        @click="handleResetSimulation"
-        title="重置预览（回到物体初始位置）"
-      >
-        <i class="fas fa-undo-alt"></i>
-      </button>
       <button
         class="toolbar-btn"
         @click="handleFocusScene"
@@ -134,14 +120,6 @@
       </button>
       <button
         class="toolbar-btn"
-        @click="handleRecallFallen"
-        :disabled="store.objects.length === 0"
-        title="召回掉出场地的物体（放回初始位置）"
-      >
-        <i class="fas fa-arrow-up-from-bracket"></i>
-      </button>
-      <button
-        class="toolbar-btn"
         @click="handleSendToLab"
         :disabled="!isSceneInitialized"
         title="送到实验室（把当前场景带入仿真实验室）"
@@ -174,6 +152,14 @@
       accept=".json,application/json"
       @change="handleImportFile"
     />
+
+    <!-- 模式标识：编辑器是定格布景，不跑物理 -->
+    <span
+      class="toolbar-mode"
+      title="布景模式：物体保持在你放下的位置；重力、摩擦、碰撞在「送到实验室」后生效"
+    >
+      布景 · 定格
+    </span>
 
     <!-- 状态提示 -->
     <div class="toolbar-status" v-if="statusMessage">
@@ -233,7 +219,6 @@ const fileInput = ref(null);
 
 // 计算属性
 const isSceneInitialized = computed(() => getIsSceneInitialized());
-const isPlaying = computed(() => store.simulationState.isPlaying);
 const hasSelectedObject = computed(() => !!store.selectedObject);
 
 // 显示临时消息
@@ -242,21 +227,6 @@ const showTempMessage = (message, duration = 2000) => {
   setTimeout(() => {
     statusMessage.value = '';
   }, duration);
-};
-
-// 播放/暂停预览
-const handlePlayPause = () => {
-  // 切换**前**先记住当前状态：isPlaying 在切换调用里就同步翻转了，
-  // 之后再读读到的是切换后的状态，提示语会与实际动作正好相反。
-  const wasPlaying = isPlaying.value;
-  store.togglePlayStateWithTransition();
-  showTempMessage(wasPlaying ? '已暂停预览' : '已开始预览');
-};
-
-// 重置预览
-const handleResetSimulation = () => {
-  store.resetSimulation();
-  showTempMessage('重置预览');
 };
 
 // 聚焦场景：自动取景，把全部物体收进画面
@@ -301,18 +271,6 @@ const handleUndo = async () => {
 const handleRedo = async () => {
   const ok = await store.redo();
   showTempMessage(ok ? '已重做' : '没有可重做的操作', ok ? 1500 : 3000);
-};
-
-// 召回掉出场地的物体
-const handleRecallFallen = () => {
-  const before = store.snapshotForHistory();
-  const count = store.recallFallenObjects();
-  if (count > 0) {
-    store.pushHistory('召回掉落物体', before);
-    showTempMessage(`已召回 ${count} 个掉出场地的物体`);
-  } else {
-    showTempMessage('没有掉出场地的物体', 2500);
-  }
 };
 
 // 送到实验室：场景文档写进 sessionStorage，由仿真实验室读取
@@ -581,12 +539,36 @@ watch(
   display: none;
 }
 
-.toolbar-status {
+/* 布景模式标识：编辑器不跑物理，用一枚常驻 chip 说清楚 */
+.toolbar-mode {
   margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  border-radius: 999px;
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.toolbar-status {
+  margin-left: 10px;
   color: var(--text-2);
   font-size: 14px;
   padding: 4px 8px;
   border-radius: 4px;
   background-color: var(--bg-inset);
+}
+
+/* 窄屏优先保工具按钮：模式标识让位 */
+@media (max-width: 1360px) {
+  .toolbar-mode {
+    display: none;
+  }
+
+  .toolbar-status {
+    margin-left: auto;
+  }
 }
 </style>

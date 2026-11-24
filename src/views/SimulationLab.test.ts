@@ -41,10 +41,15 @@ vi.mock('three', async (importOriginal) => {
 
   class FakeWebGLRenderer {
     domElement: HTMLCanvasElement = document.createElement('canvas')
+    shadowMap = { enabled: false, type: 0 }
+    toneMapping = 0
+    toneMappingExposure = 1
+    outputColorSpace = ''
     setSize() {}
     setPixelRatio() {}
     render() {}
     dispose() {}
+    forceContextLoss() {}
   }
 
   return {
@@ -618,10 +623,43 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
     const wrapper = await mountLabExpecting(1)
 
     expect(readObjectCount(wrapper)).toBe(1)
-    expect(wrapper.find('.message-toast').text()).toBe(
+    expect(wrapper.find('.message-toast').text()).toContain(
       '已接收编辑器场景：编辑器场景（1 个物体）',
     )
     expect(sessionStorage.getItem('lab-handoff-scene')).toBeNull()
+  })
+
+  it('承接场地与环境，并在交接成功后自动开跑', async () => {
+    seedHandoff({
+      ...handoffDocument,
+      worldSize: 60,
+      environment: { timeOfDay: 'dusk', weather: 'rain' },
+      objects: [
+        {
+          ...handoffDocument.objects[0],
+          physics: { type: 'dynamic', shape: 'box', mass: 2, friction: 0.9, restitution: 0.8 },
+        },
+      ],
+    })
+
+    const wrapper = await mountLabExpecting(1)
+
+    expect((wrapper.find('#lab-world-size').element as HTMLSelectElement).value).toBe('60')
+    expect(readStatusValue(wrapper, '仿真状态')).toBe('运行中')
+    expect(wrapper.find('.message-toast').text()).toContain('场地 60 × 60 · 黄昏/雨')
+  })
+
+  it('场地选择器可在 20 / 40 / 60 之间切换', async () => {
+    const wrapper = await mountLab()
+    const select = wrapper.find('#lab-world-size')
+    ;(select.element as HTMLSelectElement).value = '60'
+    await select.trigger('change')
+
+    await waitUntil(() =>
+      wrapper.find('.message-toast').text().includes('场地已切换为 60 × 60'),
+    )
+    expect((select.element as HTMLSelectElement).value).toBe('60')
+    expect(readObjectCount(wrapper)).toBe(2)
   })
 
   it('交接数据不是合法 JSON 时给出提示，key 保留', async () => {

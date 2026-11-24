@@ -168,6 +168,11 @@ export function usePhysics(): PhysicsInstance {
         groundPhysics.collider = null
       }
       groundMesh.parent?.remove(groundMesh)
+      // 旧地面随世界一起作废：不置空的话下一次 initPhysics 会把它重新挂回去，
+      // 场地从 20 切到 40/60 时地面尺寸永远停在旧值。
+      groundMesh.geometry.dispose()
+      ;(groundMesh.material as THREE.Material).dispose()
+      groundMesh = null
     }
 
     world.value.free()
