@@ -86,7 +86,16 @@
         </div>
         <div class="model-info">
           <div class="model-name-row">
-            <h3 class="model-name">{{ model.name }}</h3>
+            <h3 class="model-name">
+              <button
+                type="button"
+                class="model-name-btn"
+                :aria-label="`查看 ${model.name} 详情`"
+                @click.stop="selectModel(model)"
+              >
+                {{ model.name }}
+              </button>
+            </h3>
             <span v-if="model.aiGenerated" class="ai-badge">AI 生成</span>
             <span v-if="isPlaceholder(model)" class="placeholder-badge">不可加载</span>
           </div>
@@ -1771,6 +1780,28 @@ const modelMeta = (model: Model): string =>
   text-overflow: ellipsis;
 }
 
+/* 卡片主操作：键盘/读屏用户从这里进详情；鼠标点整卡仍走原 @click */
+.model-name-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-name-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 .model-meta {
   font-size: 0.85rem;
   color: var(--text-3);
@@ -2058,6 +2089,23 @@ const modelMeta = (model: Model): string =>
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 触屏/窄屏：卡片操作按钮抬到 44px 命中区，放不下就换行 */
+@media (pointer: coarse), (max-width: 768px) {
+  .model-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .action-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .model-foot {
+    align-items: flex-start;
+  }
 }
 
 /* 响应式调整 */

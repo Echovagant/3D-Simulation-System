@@ -117,6 +117,7 @@ import { RouterLink } from 'vue-router'
   display: inline-flex;
   align-items: center;
   gap: 9px;
+  min-height: 44px;
   padding: 11px 24px;
   border-radius: 999px;
   background-color: var(--accent-strong);

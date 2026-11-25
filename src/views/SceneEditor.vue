@@ -1,13 +1,13 @@
 <template>
   <div class="scene-editor">
     <!-- 加载状态 -->
-    <div v-if="isLoading" class="loading-overlay">
+    <div v-if="isLoading" class="loading-overlay" role="status" aria-live="polite">
       <div class="loading-spinner"></div>
       <p>SceneEditor场景初始化中...</p>
     </div>
 
     <!-- 错误提示 -->
-    <div v-if="errorMessage" class="error-overlay">
+    <div v-if="errorMessage" class="error-overlay" role="alert">
       <p class="error-message">{{ errorMessage }}</p>
       <button @click="retryInit" class="retry-btn">重试</button>
     </div>
