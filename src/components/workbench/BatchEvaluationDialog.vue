@@ -1349,7 +1349,7 @@ onBeforeUnmount(() => {
 }
 
 .bev-suite-summary {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -1438,7 +1438,7 @@ onBeforeUnmount(() => {
 }
 
 .bev-suite-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -1475,7 +1475,7 @@ onBeforeUnmount(() => {
 }
 
 .bev-task-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1492,7 +1492,7 @@ onBeforeUnmount(() => {
   color: var(--text-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -1517,7 +1517,7 @@ onBeforeUnmount(() => {
   color: var(--danger);
   border: 1px solid var(--danger);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -1552,7 +1552,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -1565,7 +1565,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color-scheme: dark;
 }
 
@@ -1599,7 +1599,7 @@ onBeforeUnmount(() => {
 
 .bev-policy small {
   color: var(--text-3);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .bev-policy input {
@@ -1619,7 +1619,7 @@ onBeforeUnmount(() => {
   color: var(--text-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   color-scheme: dark;
 }
 
@@ -1641,7 +1641,7 @@ onBeforeUnmount(() => {
   color: var(--text-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   color-scheme: dark;
 }
 
@@ -1662,7 +1662,7 @@ onBeforeUnmount(() => {
 }
 
 .bev-budget-item span {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -1721,27 +1721,27 @@ onBeforeUnmount(() => {
 }
 
 .bev-progress-text {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
 
 .bev-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
 
 .bev-warn {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--accent-2);
 }
 
 .bev-error {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--danger);
 }
 
@@ -1783,7 +1783,7 @@ onBeforeUnmount(() => {
 }
 
 .bev-card span {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -1796,7 +1796,7 @@ onBeforeUnmount(() => {
 .bev-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1842,7 +1842,7 @@ onBeforeUnmount(() => {
 
 .bev-delta {
   margin-left: 6px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -1867,7 +1867,7 @@ onBeforeUnmount(() => {
 
 .bev-cell-steps {
   margin-left: 6px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-3);
 }
 

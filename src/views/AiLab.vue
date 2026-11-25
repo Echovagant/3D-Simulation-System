@@ -30,6 +30,7 @@ import { RouterLink, RouterView } from 'vue-router'
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   min-height: 0;
   overflow: hidden;
   background: var(--bg-canvas);
@@ -87,6 +88,7 @@ import { RouterLink, RouterView } from 'vue-router'
   .ai-lab {
     height: auto;
     min-height: 100vh;
+    min-height: 100dvh;
     overflow: visible;
   }
 
@@ -101,6 +103,7 @@ import { RouterLink, RouterView } from 'vue-router'
   /* 工作台没有窄屏布局；保持它自己的一屏高度，由页面整体滚动 */
   .ai-lab-body :deep(.agent-workbench) {
     height: 100vh;
+    height: 100dvh;
   }
 }
 </style>

@@ -145,7 +145,7 @@ const formatNum = (value: number): string =>
 
 .wb-poll-line {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -190,14 +190,14 @@ const formatNum = (value: number): string =>
 
 .wb-log-round {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
 .wb-log-badge {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .wb-log-badge.ok {
@@ -224,7 +224,7 @@ const formatNum = (value: number): string =>
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
 }
 

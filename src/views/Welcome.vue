@@ -81,6 +81,7 @@ export default {
   justify-content: center;
   align-items: center;
   min-height: calc(100vh - 60px);
+  min-height: calc(100dvh - 60px);
   width: 100%;
   padding: 20px;
   box-sizing: border-box;

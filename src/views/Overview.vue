@@ -36,6 +36,7 @@ import { RouterLink } from 'vue-router'
 <style scoped>
 .overview-stage {
   min-height: calc(100vh - 60px);
+  min-height: calc(100dvh - 60px);
   display: flex;
   align-items: center;
   justify-content: center;

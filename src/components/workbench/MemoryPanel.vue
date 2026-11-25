@@ -324,7 +324,7 @@ const onWrite = async (): Promise<void> => {
 
 .wb-count-line {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -346,7 +346,7 @@ const onWrite = async (): Promise<void> => {
 
 .wb-conv-none {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -363,7 +363,7 @@ const onWrite = async (): Promise<void> => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .wb-conv-code {
@@ -416,7 +416,7 @@ const onWrite = async (): Promise<void> => {
 .wb-mem-kind {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .wb-mem-kind.semantic {
@@ -435,14 +435,14 @@ const onWrite = async (): Promise<void> => {
 }
 
 .wb-mem-source {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
 .wb-mem-importance {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
 }
 
@@ -453,7 +453,7 @@ const onWrite = async (): Promise<void> => {
   color: var(--danger);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -478,7 +478,7 @@ const onWrite = async (): Promise<void> => {
 .wb-mem-time {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 

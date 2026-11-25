@@ -489,7 +489,7 @@ watch(
   background-color: transparent;
   color: var(--text-2);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color 0.2s ease, color 0.2s ease;
   gap: 6px;
   padding: 0 8px;
 }

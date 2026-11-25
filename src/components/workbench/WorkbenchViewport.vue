@@ -267,7 +267,7 @@ onBeforeUnmount(() => {
 }
 
 .viewport-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   font-family: var(--font-mono);
 }
@@ -305,7 +305,7 @@ onBeforeUnmount(() => {
 .viewport-legend {
   margin: 0;
   padding: 6px 12px 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 </style>

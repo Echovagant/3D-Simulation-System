@@ -224,7 +224,7 @@ const saveGeneratedScene = async (): Promise<void> => {
   border-radius: 999px;
   background: transparent;
   color: var(--text-2);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 

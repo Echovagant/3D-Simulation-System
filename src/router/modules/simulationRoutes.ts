@@ -10,7 +10,6 @@ const simulationRoutes: RouteRecordRaw[] = [
     meta: {
       title: '3D仿真系统 - 仿真实验室',
       requiresAuth: false,
-      icon: '🔬',
     },
     // 深链接解析：
     // - ?preset=<id>  直接打开某个预设
@@ -27,7 +26,6 @@ const simulationRoutes: RouteRecordRaw[] = [
     meta: {
       title: '3D仿真系统 - 仿真实验室 - 预设',
       requiresAuth: false,
-      icon: '🔬',
     },
     props: (route) => ({
       presetId: route.params.presetId,
@@ -43,7 +41,6 @@ const simulationRoutes: RouteRecordRaw[] = [
     meta: {
       title: '3D仿真系统 - 分享回放',
       requiresAuth: false,
-      icon: '🔗',
     },
     props: (route) => ({
       sceneId: route.params.sceneId as string,

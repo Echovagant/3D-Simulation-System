@@ -238,7 +238,7 @@ const onCreate = async (): Promise<void> => {
 
 .wb-hint-line {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -280,7 +280,7 @@ const onCreate = async (): Promise<void> => {
 
 .wb-count-line {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -325,7 +325,7 @@ const onCreate = async (): Promise<void> => {
 }
 
 .wb-kn-importance {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -336,7 +336,7 @@ const onCreate = async (): Promise<void> => {
   color: var(--text-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -352,7 +352,7 @@ const onCreate = async (): Promise<void> => {
 
 .wb-kn-tags {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
   color: var(--accent-2);
 }
@@ -367,7 +367,7 @@ const onCreate = async (): Promise<void> => {
 
 .wb-kn-time {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -388,7 +388,7 @@ const onCreate = async (): Promise<void> => {
 }
 
 .wb-field-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 

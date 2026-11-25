@@ -115,7 +115,7 @@ const emptyText = computed(() =>
 }
 
 .dt-count {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -166,7 +166,7 @@ const emptyText = computed(() =>
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   line-height: 1.4;
   color: var(--text-3);
   white-space: nowrap;
@@ -189,7 +189,7 @@ const emptyText = computed(() =>
 
 .dt-badge {
   padding: 0 0.3rem;
-  font-size: 0.625rem;
+  font-size: 0.75rem;
   line-height: 1.25rem;
   border-radius: 9999px;
   border: 1px solid transparent;
@@ -227,7 +227,7 @@ const emptyText = computed(() =>
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.125rem;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   line-height: 1.4;
   color: var(--text-2);
 }

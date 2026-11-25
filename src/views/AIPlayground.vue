@@ -749,7 +749,7 @@ onUnmounted(() => {
 .ai-camera-hint {
   margin-top: 0.5rem;
   color: var(--text-2);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   line-height: 1.6;
 }
 
@@ -800,6 +800,7 @@ onUnmounted(() => {
   .ai-playground-container {
     height: auto;
     min-height: 100vh;
+    min-height: 100dvh;
     overflow: visible;
   }
 
@@ -833,7 +834,7 @@ onUnmounted(() => {
   .control-key {
     min-width: 24px;
     height: 20px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   /* 触屏没有键盘操作，悬浮提示层直接不渲染 */

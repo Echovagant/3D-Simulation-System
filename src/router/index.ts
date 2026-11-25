@@ -38,7 +38,7 @@ const router = createRouter({
       path: '/scene-editor',
       name: 'SceneEditor',
       component: () => import('@/views/SceneEditor.vue'),
-      meta: { title: '3D仿真系统 - 场景编辑器', icon: '🛠️' }
+      meta: { title: '3D仿真系统 - 场景编辑器' }
     },
     // 加入模块化路由
     ...sceneRoutes,

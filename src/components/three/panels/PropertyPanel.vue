@@ -1054,7 +1054,7 @@ h3 {
 
 .multi-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text-3);
 }
@@ -1069,7 +1069,7 @@ h3 {
 .object-row-group {
   flex: 0 0 auto;
   padding: 0 5px;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text-3);
   border: 1px solid var(--border-subtle);
@@ -1158,7 +1158,7 @@ h3 {
 .object-row-hidden {
   flex: 0 0 auto;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .object-row-hidden {
@@ -1173,13 +1173,13 @@ h3 {
   border-radius: 4px;
   background-color: var(--bg-inset);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .object-browser-tip {
   margin: 0;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 </style>

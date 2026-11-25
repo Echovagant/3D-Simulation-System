@@ -7,8 +7,8 @@
 ## 0. Meta
 
 ```yaml
-version: 3.0.0
-framework: vue-3.5 + vite-6 + hand-written-css
+version: 3.1.0
+framework: vue-3.5 + vite-8 + hand-written-css
 css_framework: plain-css (css-variables, NO Tailwind)
 component_library: none
 theme_modes: dark (黑金单一深色主题；AI 演武场观感冻结为 teal 玻璃深空快照)
@@ -22,18 +22,19 @@ tokens_source: src/assets/styles/tokens.css
 
 ## 1. 调性：黑金缎面（复现项目早期版本，2026-11-19 定稿）
 
-**关键词：深灰缎面 · 金黄强调 · off-white 文字 · WebGL 花瓣**
+**关键词：深灰缎面 · 金黄强调 · off-white 文字 · WebGL 螺旋隧道**
 
 本项目是 3D 场景编辑与仿真平台——工具软件，但首页保留老版的黑金气质。
 视觉建立在四条约束上：
 
-1. **全站深灰**：近黑深灰阶画布，WebGL 渲染动态背景（金色花瓣飘落，
-   `src/background/webgl-background.ts`），CSS 兜底色 `--bg-canvas`。
+1. **全站深灰**：近黑深灰阶画布，WebGL 渲染动态背景（阿基米德螺旋隧道：
+   57 个立方体线框锚点 + 金色蛛网射线，`src/background/geometry-background.ts`），
+   CSS 兜底色 `--bg-canvas`。
 2. **金黄单强调**：`#FFD400` 正色做实底（其上文字必须配 `--accent-on` 深字），
    提亮档 `#ffce3a` 做文字与金光。文字不用正色（面板上只有 4.3:1，
    这是色卡落地的必要修正）。琥珀 `--accent-2` 只作 AI 演武场面板 kit 的域色。
-3. **面板深玻璃**：白基毛玻璃（`--glass-*` 族）在深灰底上透出花瓣场景；
-   跨浅色区域（如首页白波浪已移除，现背景全深灰）或白区场景使用
+3. **面板深玻璃**：白基毛玻璃（`--glass-*` 族）在深灰底上透出螺旋隧道；
+   跨浅色区域或白区场景使用
    `color-mix(in srgb, var(--ink-950) N%, transparent)` 派生深玻璃。
    `@supports` 与 `prefers-reduced-transparency` 双回退到实底。
 4. **信息层级优先**：面板底、边框、文字三级（`--text-1/2/3`）撑起层次；
@@ -42,7 +43,7 @@ tokens_source: src/assets/styles/tokens.css
 
 **AI 演武场观感冻结**（用户裁定）：`app-global.css` 的
 `.ai-playground-container` 钉死「teal 玻璃深空」完整令牌快照，
-WebGL 背景在该路由切 `frozen` 模式——全局主题再怎么变都不影响此页。
+WebGL 背景在该路由暂停并隐藏（`setRunning(false)`，不销毁）——全局主题再怎么变都不影响此页。
 
 **反面清单**（构建闸门 `scripts/check-light-contrast.mjs` 直接拦）：
 
@@ -142,10 +143,13 @@ WebGL 背景在该路由切 `frozen` 模式——全局主题再怎么变都不�
 （顶 `#FFE066` / 主 `#FFD400` / 暗 `#B89400`）+ 琥珀节点 `#FFA117`；
 改设计改母版 SVG 后跑 `npm run gen:brand` 重渲染 png/ico。
 
-## 6. 动态背景（`src/background/webgl-background.ts`）
+## 6. 动态背景（`src/background/geometry-background.ts`）
 
-- `blackgold` 模式（默认）：深灰径向渐变底 + 620 片金色花瓣 point sprite
-  （双凸轮廓自转、CPU 漂落回绕、近大远小淡出、柔边渐变替代 bloom 链）。
-  效果参考 codepen.io/FrankFitzGerald/pen/nrOwPL（结构独立，非逐字复刻）。
-- `frozen` 模式：AI 演武场路由（App.vue 按 `$route.path` 切换）。
-- reduced-motion 只画一帧；tab 隐藏暂停；DPR 上限 2。
+- 阿基米德螺旋隧道：`r = a + b·θ`，57 个立方体线框锚点沿曲线排布并向相机滚动；
+  轴心向每个锚点发射金色蛛网射线，深处有一个脉动的线框球。
+- 30fps 节流（`FRAME_INTERVAL`），`dt` 上限 0.05s；装饰层 DPR 上限 1.5。
+- 进入 `/scene-editor`、`/simulation-lab`、`/ai-lab` 时只 `setRunning(false)` +
+  `visibility: hidden`，上下文常驻不销毁；离开后恢复同一上下文。
+- `webglcontextlost` 时 `opacity: 0` 露出 CSS 缎面渐变；只允许重建一次
+  （`App.vue` 的 `backgroundRecoveryUsed`）。
+- reduced-motion 只画一帧；tab 隐藏暂停。

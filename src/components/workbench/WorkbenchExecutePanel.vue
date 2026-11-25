@@ -592,7 +592,7 @@ const referenceLabel = computed(() => {
 
 .wb-reference-line {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
   overflow-wrap: anywhere;
@@ -600,7 +600,7 @@ const referenceLabel = computed(() => {
 
 .wb-team-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }

@@ -311,7 +311,7 @@ watch(
 }
 
 .scene-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -376,7 +376,7 @@ watch(
   border-radius: 999px;
   background-color: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
 }
 

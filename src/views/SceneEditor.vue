@@ -420,6 +420,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
 }
 
 .editor-toolbar {
@@ -451,7 +452,7 @@ onUnmounted(() => {
   background-color: rgba(16, 20, 26, 0.62);
   border: 1px solid var(--border-subtle);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   pointer-events: none;
   user-select: none;
@@ -508,6 +509,7 @@ onUnmounted(() => {
   .scene-editor {
     height: auto;
     min-height: 100vh;
+    min-height: 100dvh;
   }
 
   .editor-main-content {

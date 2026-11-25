@@ -2406,6 +2406,7 @@ onMounted(() => {
 <style scoped>
 .simulation-lab {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2551,7 +2552,7 @@ onMounted(() => {
   background-color: transparent;
   color: var(--text-2);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .toolbar-btn:hover {
@@ -2794,7 +2795,7 @@ onMounted(() => {
 
 .lab-env-group-label {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.2;
 }
 
@@ -2810,7 +2811,7 @@ onMounted(() => {
   color: var(--text-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2830,7 +2831,7 @@ onMounted(() => {
 .lab-env-hint {
   margin: 2px 0 0;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -2880,7 +2881,7 @@ onMounted(() => {
   }
 
   .impulse-count {
-    font-size: 11px;
+    font-size: 12px;
   }
 }
 
@@ -3051,7 +3052,7 @@ onMounted(() => {
   flex-shrink: 0;
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .object-picker-item.active .object-picker-type {
@@ -3124,7 +3125,7 @@ onMounted(() => {
 .object-physics-hint {
   margin: 4px 0 0;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
