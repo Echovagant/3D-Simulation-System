@@ -61,8 +61,15 @@ def _clear_gym_sessions():
     gym_service._sessions.clear()
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def fake_queue(monkeypatch: pytest.MonkeyPatch) -> FakePool:
+    """整个文件默认不连真 Redis：提交接口一律排进内存里的替身队列。
+
+    不设成自动生效时，只要有一条用例忘了带这个夹具，任务就会被真的排进
+    本机开发用的队列，等真实 worker 一启动就捡去空跑。要测「排队失败」的
+    用例在自己的函数体里再覆盖 create_pool。
+    """
+
     pool = FakePool()
 
     async def _create_pool(settings_, **kwargs):  # noqa: ANN001, ANN003
