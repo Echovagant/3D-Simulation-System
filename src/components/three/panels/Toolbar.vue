@@ -571,4 +571,30 @@ watch(
     margin-left: auto;
   }
 }
+
+/* 手机 / 窄窗口：单行放不下全部按钮，改成多行；不做横向裁切，
+   否则保存 / 导出 / 送到实验室会被 overflow:hidden 直接切掉 */
+@media (max-width: 768px) {
+  .toolbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 50px;
+    padding: 6px 8px;
+    row-gap: 4px;
+  }
+
+  .toolbar-group {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .toolbar-group + .toolbar-group {
+    padding-left: 8px;
+  }
+
+  .toolbar-status {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+}
 </style>
