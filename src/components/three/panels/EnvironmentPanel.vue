@@ -233,7 +233,7 @@ const reset = () => {
 
 .env-group-label {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.2;
 }
 
@@ -259,7 +259,7 @@ const reset = () => {
 
 .env-weather-btn {
   padding: 4px 2px;
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .env-preset.active,

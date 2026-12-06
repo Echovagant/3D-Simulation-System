@@ -533,7 +533,7 @@ const onRefresh = async (): Promise<void> => {
 }
 
 .wb-session-meta {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
@@ -565,7 +565,7 @@ const onRefresh = async (): Promise<void> => {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
   resize: vertical;
   color-scheme: dark;
@@ -682,7 +682,7 @@ const onRefresh = async (): Promise<void> => {
 
 .wb-echo-note {
   margin: 0;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
 }
 

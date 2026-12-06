@@ -103,7 +103,6 @@ onUnmounted(() => {
 /* 布局对齐仿真实验室：full-bleed + 顶部工具条 + 主区；黑金令牌不另起炉灶 */
 .agent-workbench {
   height: 100vh;
-  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;

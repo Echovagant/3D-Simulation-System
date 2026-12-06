@@ -27,8 +27,7 @@
         :class="['category-tab', { active: activeCategory === category.id }]"
         @click="activeCategory = category.id"
       >
-        <i :class="category.icon" aria-hidden="true"></i>
-        {{ category.name }}
+        {{ category.icon }} {{ category.name }}
         <span class="model-count">({{ category.count }})</span>
       </button>
     </div>
@@ -87,16 +86,7 @@
         </div>
         <div class="model-info">
           <div class="model-name-row">
-            <h3 class="model-name">
-              <button
-                type="button"
-                class="model-name-btn"
-                :aria-label="`查看 ${model.name} 详情`"
-                @click.stop="selectModel(model)"
-              >
-                {{ model.name }}
-              </button>
-            </h3>
+            <h3 class="model-name">{{ model.name }}</h3>
             <span v-if="model.aiGenerated" class="ai-badge">AI 生成</span>
             <span v-if="isPlaceholder(model)" class="placeholder-badge">不可加载</span>
           </div>
@@ -161,28 +151,23 @@
     </EmptyState>
 
     <!-- 上传模型模态框 -->
-    <div class="modal-backdrop" v-if="showUploadModal" @click.self="closeUploadModal">
-      <div
-        ref="uploadDialogRef"
-        class="modal-content"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="upload-modal-title"
-        tabindex="-1"
-        @click.stop
-      >
+    <div class="modal-backdrop" v-if="showUploadModal" @click="showUploadModal = false">
+      <div class="modal-content" @click.stop>
         <div class="modal-header">
-          <h2 id="upload-modal-title">上传新模型</h2>
-          <button
-            type="button"
-            class="close-btn"
-            aria-label="关闭上传弹窗"
-            @click="closeUploadModal"
-          >
-            <i class="fas fa-times" aria-hidden="true"></i>
+          <h2>上传新模型</h2>
+          <button class="close-btn" @click="showUploadModal = false">
+            <i class="fas fa-times"></i>
           </button>
         </div>
         <div class="modal-body">
+          <AppNotice
+            v-if="uploadNotice"
+            type="danger"
+            :message="uploadNotice"
+            dismissible
+            class="modal-notice"
+            @dismiss="uploadNotice = null"
+          />
           <form @submit.prevent="handleUpload">
             <div class="form-group">
               <label for="modelName">模型名称</label>
@@ -219,33 +204,20 @@
                 >
                 <div class="upload-placeholder" v-if="!selectedFileName">
                   <i class="fas fa-cloud-upload-alt"></i>
-                  <p>点击选择文件</p>
+                  <p>拖放文件到这里或点击选择</p>
                   <p class="file-formats">支持 .glb, .gltf, .obj, .fbx 格式</p>
                 </div>
                 <div class="file-selected" v-if="selectedFileName">
                   <i class="fas fa-file"></i>
                   <span>{{ selectedFileName }}</span>
-                  <button
-                    type="button"
-                    class="remove-file"
-                    aria-label="移除已选模型文件"
-                    @click="clearFileSelection"
-                  >
-                    <i class="fas fa-times" aria-hidden="true"></i>
+                  <button type="button" class="remove-file" @click="clearFileSelection">
+                    <i class="fas fa-times"></i>
                   </button>
                 </div>
               </div>
             </div>
-            <AppNotice
-              v-if="uploadNotice"
-              type="danger"
-              :message="uploadNotice"
-              dismissible
-              class="modal-notice"
-              @dismiss="uploadNotice = null"
-            />
             <div class="form-actions">
-              <button type="button" class="cancel-btn" @click="closeUploadModal">取消</button>
+              <button type="button" class="cancel-btn" @click="showUploadModal = false">取消</button>
               <button type="submit" class="primary-btn" :disabled="isUploading || !isUploadFormValid">
                 <span v-if="isUploading"><i class="fas fa-spinner fa-spin"></i> 上传中...</span>
                 <span v-else>确认上传</span>
@@ -257,25 +229,12 @@
     </div>
 
     <!-- AI 生成模型模态框（TripoSR 本地推理） -->
-    <div class="modal-backdrop" v-if="showGenerateModal" @click.self="closeGenerateModal">
-      <div
-        ref="generateDialogRef"
-        class="modal-content"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="generate-modal-title"
-        tabindex="-1"
-        @click.stop
-      >
+    <div class="modal-backdrop" v-if="showGenerateModal" @click="closeGenerateModal">
+      <div class="modal-content" @click.stop>
         <div class="modal-header">
-          <h2 id="generate-modal-title">AI 生成模型（单图 → 3D）</h2>
-          <button
-            type="button"
-            class="close-btn"
-            aria-label="关闭 AI 生成弹窗"
-            @click="closeGenerateModal"
-          >
-            <i class="fas fa-times" aria-hidden="true"></i>
+          <h2>AI 生成模型（单图 → 3D）</h2>
+          <button class="close-btn" @click="closeGenerateModal">
+            <i class="fas fa-times"></i>
           </button>
         </div>
         <div class="modal-body">
@@ -434,13 +393,8 @@
                 <div class="file-selected" v-if="tripoFileName">
                   <i class="fas fa-file-image"></i>
                   <span>{{ tripoFileName }}</span>
-                  <button
-                    type="button"
-                    class="remove-file"
-                    aria-label="移除已选图片"
-                    @click="clearGenerateFileSelection"
-                  >
-                    <i class="fas fa-times" aria-hidden="true"></i>
+                  <button type="button" class="remove-file" @click="clearGenerateFileSelection">
+                    <i class="fas fa-times"></i>
                   </button>
                 </div>
               </div>
@@ -481,25 +435,12 @@
     </div>
 
     <!-- 模型详情模态框 -->
-    <div class="modal-backdrop" v-if="selectedModel" @click.self="selectedModel = null">
-      <div
-        ref="detailDialogRef"
-        class="modal-content model-detail-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="model-detail-title"
-        tabindex="-1"
-        @click.stop
-      >
+    <div class="modal-backdrop" v-if="selectedModel" @click="selectedModel = null">
+      <div class="modal-content model-detail-modal" @click.stop>
         <div class="modal-header">
-          <h2 id="model-detail-title">{{ selectedModel.name }}</h2>
-          <button
-            type="button"
-            class="close-btn"
-            aria-label="关闭模型详情"
-            @click="selectedModel = null"
-          >
-            <i class="fas fa-times" aria-hidden="true"></i>
+          <h2>{{ selectedModel.name }}</h2>
+          <button class="close-btn" @click="selectedModel = null">
+            <i class="fas fa-times"></i>
           </button>
         </div>
         <div class="modal-body">
@@ -637,7 +578,6 @@ import EmptyState from '@/components/common/EmptyState.vue';
 import AppNotice from '@/components/common/AppNotice.vue';
 import InfoTip from '@/components/common/InfoTip.vue';
 import ModelPreviewModal from '@/components/models/ModelPreviewModal.vue';
-import { useDialogA11y } from '@/composables/useDialogA11y';
 
 // ===================== 类型定义 =====================
 interface Model {
@@ -689,10 +629,10 @@ const router = useRouter();
 
 // 分类数据
 const categories = [
-  { id: 'all', name: '全部模型', icon: 'fa-solid fa-folder', count: computed(() => modelStore.models.length) },
-  { id: 'characters', name: '角色模型', icon: 'fa-solid fa-user', count: computed(() => modelStore.models.filter(m => m.category === 'characters').length) },
-  { id: 'environments', name: '环境模型', icon: 'fa-solid fa-globe', count: computed(() => modelStore.models.filter(m => m.category === 'environments').length) },
-  { id: 'props', name: '道具模型', icon: 'fa-solid fa-hammer', count: computed(() => modelStore.models.filter(m => m.category === 'props').length) }
+  { id: 'all', name: '全部模型', icon: '📁', count: computed(() => modelStore.models.length) },
+  { id: 'characters', name: '角色模型', icon: '👤', count: computed(() => modelStore.models.filter(m => m.category === 'characters').length) },
+  { id: 'environments', name: '环境模型', icon: '🌎', count: computed(() => modelStore.models.filter(m => m.category === 'environments').length) },
+  { id: 'props', name: '道具模型', icon: '🔨', count: computed(() => modelStore.models.filter(m => m.category === 'props').length) }
 ];
 
 // 响应式状态
@@ -705,11 +645,6 @@ const selectedModel = ref<Model | null>(null);
 const previewModel = ref<Model | null>(null);
 const isUploading = ref<boolean>(false);
 const selectedFileName = ref<string>('');
-
-// 三个弹窗的面板引用：供 useDialogA11y 做焦点移入/归还与 Tab 环
-const uploadDialogRef = ref<HTMLElement | null>(null);
-const generateDialogRef = ref<HTMLElement | null>(null);
-const detailDialogRef = ref<HTMLElement | null>(null);
 
 /** 下载反馈：成功与失败都写在这里，不用 alert 弹窗打断操作 */
 const downloadNotice = ref<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -877,41 +812,6 @@ const closeGenerateModal = (): void => {
   showGenerateModal.value = false;
   if (!isGenerating.value) resetTripoForm();
 };
-
-/** 关闭上传弹窗：有未提交内容时二次确认；确认后清空，避免下次打开看到旧输入 */
-const closeUploadModal = (): void => {
-  if (isUploading.value) return;
-  const dirty =
-    newModel.value.name.trim() !== '' ||
-    newModel.value.category !== '' ||
-    newModel.value.file !== null;
-  if (dirty && !window.confirm('上传内容尚未提交，确定关闭？')) return;
-  newModel.value = { name: '', category: '', file: null };
-  selectedFileName.value = '';
-  uploadNotice.value = null;
-  const fileInput = document.getElementById('modelFile') as HTMLInputElement | null;
-  if (fileInput) fileInput.value = '';
-  showUploadModal.value = false;
-};
-
-// 三个弹窗共用同一套可访问性行为：焦点移入/归还、Tab 环、Esc、背景滚动锁
-useDialogA11y({
-  isOpen: () => showUploadModal.value,
-  dialogRef: uploadDialogRef,
-  onClose: closeUploadModal,
-});
-useDialogA11y({
-  isOpen: () => showGenerateModal.value,
-  dialogRef: generateDialogRef,
-  onClose: closeGenerateModal,
-});
-useDialogA11y({
-  isOpen: () => selectedModel.value !== null,
-  dialogRef: detailDialogRef,
-  onClose: () => {
-    selectedModel.value = null;
-  },
-});
 
 const loadCloudCatalog = async (): Promise<void> => {
   if (cloudReady.value === true) return;
@@ -1486,12 +1386,7 @@ const modelMeta = (model: Model): string =>
   align-items: center;
   gap: 8px;
   white-space: nowrap;
-  transition:
-    background-color 0.3s ease,
-    border-color 0.3s ease,
-    color 0.3s ease,
-    transform 0.3s ease,
-    box-shadow 0.3s ease;
+  transition: all 0.3s ease;
 }
 
 .category-tab.active {
@@ -1532,7 +1427,7 @@ const modelMeta = (model: Model): string =>
 .session-badge {
   display: inline-block;
   margin: 6px 0 0 0;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   color: var(--warning);
   background-color: var(--accent-2-soft);
   border: 1px solid var(--border-subtle);
@@ -1612,11 +1507,7 @@ const modelMeta = (model: Model): string =>
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--shadow-panel);
-  transition:
-    background-color 0.3s ease,
-    border-color 0.3s ease,
-    box-shadow 0.3s ease,
-    transform 0.3s ease;
+  transition: all 0.3s ease;
   cursor: pointer;
   position: relative;
 }
@@ -1701,7 +1592,7 @@ const modelMeta = (model: Model): string =>
 
 .placeholder-badge {
   flex-shrink: 0;
-  font-size: 0.75rem;
+  font-size: 0.7rem;
   color: var(--text-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -1712,7 +1603,7 @@ const modelMeta = (model: Model): string =>
 /* AI 生成标记：与占位徽章同一形状，用强调色区分 */
 .ai-badge {
   flex-shrink: 0;
-  font-size: 0.75rem;
+  font-size: 0.7rem;
   color: var(--accent);
   background-color: var(--accent-soft);
   border: 1px solid rgba(var(--accent-rgb), 0.4);
@@ -1759,7 +1650,7 @@ const modelMeta = (model: Model): string =>
   justify-content: center;
   cursor: pointer;
   font-size: 0.8rem;
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  transition: all 0.2s ease;
 }
 
 .action-btn:hover {
@@ -1804,28 +1695,6 @@ const modelMeta = (model: Model): string =>
   text-overflow: ellipsis;
 }
 
-/* 卡片主操作：键盘/读屏用户从这里进详情；鼠标点整卡仍走原 @click */
-.model-name-btn {
-  display: block;
-  width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.model-name-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 2px;
-}
-
 .model-meta {
   font-size: 0.85rem;
   color: var(--text-3);
@@ -1852,12 +1721,7 @@ const modelMeta = (model: Model): string =>
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    color 0.2s ease,
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
+  transition: all 0.2s ease;
 }
 
 .primary-btn:hover {
@@ -1884,7 +1748,7 @@ const modelMeta = (model: Model): string =>
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  transition: all 0.2s ease;
 }
 
 .secondary-btn:hover {
@@ -1899,7 +1763,7 @@ const modelMeta = (model: Model): string =>
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  transition: all 0.2s ease;
 }
 
 .cancel-btn:hover {
@@ -2014,7 +1878,7 @@ const modelMeta = (model: Model): string =>
   padding: 30px;
   text-align: center;
   cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+  transition: all 0.2s ease;
 }
 
 .file-upload-area:hover {
@@ -2118,23 +1982,6 @@ const modelMeta = (model: Model): string =>
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-/* 触屏/窄屏：卡片操作按钮抬到 44px 命中区，放不下就换行 */
-@media (pointer: coarse), (max-width: 768px) {
-  .model-actions {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .action-btn {
-    width: 44px;
-    height: 44px;
-  }
-
-  .model-foot {
-    align-items: flex-start;
-  }
 }
 
 /* 响应式调整 */

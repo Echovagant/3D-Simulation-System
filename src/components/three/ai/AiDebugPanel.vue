@@ -528,7 +528,7 @@ const formatDifficulty = (difficulty: string) => {
 /* 物理模式说明：碰撞由 Rapier 刚体引擎求解 */
 .physics-mode {
   margin: 0 0 0.5rem;
-  font-size: 0.75rem;
+  font-size: 0.7rem;
   line-height: 1.5;
   color: var(--text-2);
   opacity: 0.85;
@@ -564,7 +564,7 @@ const formatDifficulty = (difficulty: string) => {
 
 .perception-toggle-state {
   margin-left: auto;
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   color: inherit;
   opacity: 0.8;
 }
@@ -658,7 +658,7 @@ const formatDifficulty = (difficulty: string) => {
 /* 导出按钮 */
 .ai-log-export {
   cursor: pointer;
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   line-height: 1.25rem;
 }
 
@@ -669,7 +669,7 @@ const formatDifficulty = (difficulty: string) => {
 /* 运行记录导出结果：默认低对比度提示，失败时用危险色 */
 .ai-run-export-status {
   margin: 0 0 0.25rem;
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   line-height: 1.4;
   color: var(--text-2);
 }

@@ -255,7 +255,7 @@ const forceLimitLabel = computed(() => {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -265,7 +265,7 @@ const forceLimitLabel = computed(() => {
 
 .cpd-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -300,13 +300,13 @@ const forceLimitLabel = computed(() => {
 .cpd-reference-id {
   margin-left: 6px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
 .cpd-reference-content {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
   white-space: pre-wrap;

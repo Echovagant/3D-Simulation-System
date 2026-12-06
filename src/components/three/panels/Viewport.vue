@@ -1,6 +1,6 @@
 <template>
   <!-- 这是Three.js渲染的容器，画布会通过JS动态挂载到这个div中 -->
-  <div class="viewport-container" ref="containerRef" role="region" aria-label="3D 场景视口">
+  <div class="viewport-container" ref="containerRef">
     <!-- 变换工具条：选择模式保持原有拖拽，其余模式挂 TransformControls -->
     <div
       class="viewport-mode-toolbar"

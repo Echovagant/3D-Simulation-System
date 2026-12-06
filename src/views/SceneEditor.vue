@@ -1,13 +1,13 @@
 <template>
   <div class="scene-editor">
     <!-- 加载状态 -->
-    <div v-if="isLoading" class="loading-overlay" role="status" aria-live="polite">
+    <div v-if="isLoading" class="loading-overlay">
       <div class="loading-spinner"></div>
       <p>SceneEditor场景初始化中...</p>
     </div>
 
     <!-- 错误提示 -->
-    <div v-if="errorMessage" class="error-overlay" role="alert">
+    <div v-if="errorMessage" class="error-overlay">
       <p class="error-message">{{ errorMessage }}</p>
       <button @click="retryInit" class="retry-btn">重试</button>
     </div>
@@ -420,7 +420,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  height: 100dvh;
 }
 
 .editor-toolbar {
@@ -452,7 +451,7 @@ onUnmounted(() => {
   background-color: rgba(16, 20, 26, 0.62);
   border: 1px solid var(--border-subtle);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.4;
   pointer-events: none;
   user-select: none;
@@ -509,7 +508,6 @@ onUnmounted(() => {
   .scene-editor {
     height: auto;
     min-height: 100vh;
-    min-height: 100dvh;
   }
 
   .editor-main-content {

@@ -163,7 +163,7 @@ const formatSize = (bytes: number): string => {
 }
 
 .import-card__meta {
-  font-size: 0.75rem;
+  font-size: 0.7rem;
   color: var(--text-3);
 }
 

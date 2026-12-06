@@ -482,14 +482,14 @@ watch(
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border: none;
   border-radius: 4px;
   background-color: transparent;
   color: var(--text-2);
   cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  transition: all 0.2s;
   gap: 6px;
   padding: 0 8px;
 }
@@ -569,32 +569,6 @@ watch(
 
   .toolbar-status {
     margin-left: auto;
-  }
-}
-
-/* 手机/窄窗口：单行放不下 14 个按钮，改成多行；不做横向裁切，
-   否则保存/导出/送到实验室会被 overflow:hidden 直接切掉。 */
-@media (max-width: 768px) {
-  .toolbar {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: 50px;
-    padding: 6px 8px;
-    row-gap: 4px;
-  }
-
-  .toolbar-group {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-
-  .toolbar-group + .toolbar-group {
-    padding-left: 8px;
-  }
-
-  .toolbar-status {
-    flex-basis: 100%;
-    margin-left: 0;
   }
 }
 </style>

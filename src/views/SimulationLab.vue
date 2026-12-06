@@ -4,19 +4,19 @@
     :data-init-stage="initLoading ? initStage : initError ? 'error' : 'ready'"
   >
     <!-- 初始化加载态：Rapier 是运行时加载的 WASM，加载与建世界期间盖全屏（对齐 SceneEditor 的 overlay 标准） -->
-    <div v-if="initLoading" class="loading-overlay" role="status" aria-live="polite">
+    <div v-if="initLoading" class="loading-overlay">
       <div class="loading-spinner"></div>
       <p>{{ initStage }}</p>
     </div>
 
     <!-- 初始化失败：给出错误信息与重试入口，不再静默黑屏 -->
-    <div v-if="initError" class="error-overlay" role="alert">
+    <div v-if="initError" class="error-overlay">
       <p class="error-message">{{ initError }}</p>
       <button type="button" class="retry-btn" @click="retryInit">重试</button>
     </div>
 
     <!-- 消息提示 -->
-    <div v-if="message" class="message-toast" role="status" aria-live="polite">
+    <div v-if="message" class="message-toast">
       {{ message }}
     </div>
 
@@ -62,9 +62,8 @@
 
           <div class="toolbar-group">
             <div class="speed-control">
-              <label for="lab-simulation-speed">仿真速度:</label>
+              <label>仿真速度:</label>
               <input
-                id="lab-simulation-speed"
                 type="range"
                 min="0.1"
                 max="5"
@@ -165,7 +164,7 @@
         </div>
 
         <!-- 3D视口：核心内容区域 -->
-        <div ref="viewportRef" class="viewport-container" role="region" aria-label="3D 仿真视口">
+        <div ref="viewportRef" class="viewport-container">
           <!-- 视口 HUD：物体数量与 FPS 只在这里显示（底部状态条不再重复这两项）。
                FPS 项与底部状态条共用 status-item 的「label+value」结构，<30 时标红 -->
           <div class="viewport-info">
@@ -264,31 +263,6 @@
           </div>
         </section>
 
-        <!-- 场景物体列表：画布点选之外的键盘/触屏等价入口 -->
-        <section class="side-section">
-          <PanelHeader title="场景物体" :hint="`${sceneObjectList.length} 个`" />
-          <EmptyState
-            v-if="sceneObjectList.length === 0"
-            icon="fa-solid fa-cube"
-            title="场景还是空的"
-            description="从上方工具栏添加物体，或选择一个预设场景。"
-          />
-          <ul v-else class="object-picker" aria-label="场景物体列表">
-            <li v-for="item in sceneObjectList" :key="item.uuid">
-              <button
-                type="button"
-                class="object-picker-item"
-                :class="{ active: selectedObject?.uuid === item.uuid }"
-                :aria-pressed="selectedObject?.uuid === item.uuid"
-                @click="selectSceneObject(item.uuid)"
-              >
-                <span class="object-picker-name">{{ item.name }}</span>
-                <span class="object-picker-type">{{ item.typeLabel }}</span>
-              </button>
-            </li>
-          </ul>
-        </section>
-
         <!-- 选中物体信息：上移到右栏第一位 -->
         <section class="side-section">
           <PanelHeader title="选中物体信息" />
@@ -296,9 +270,9 @@
             v-if="!selectedObject"
             icon="fa-solid fa-arrow-pointer"
             title="未选中物体"
-            description="点击视口中的物体，或从上方「场景物体」列表选择"
+            description="点击视口中的物体查看它的状态"
           />
-          <div v-else class="selected-object-info" aria-live="polite">
+          <div v-else class="selected-object-info">
             <div class="object-property">
               <span>名称:</span>
               <span>{{ selectedObject.name || '未命名' }}</span>
@@ -755,22 +729,6 @@ const objectCount = computed(() => {
   return count
 })
 
-/** 右栏物体列表的数据源：与画布点选共用同一批物理物体 */
-const sceneObjectList = computed(() => {
-  void sceneRevision.value
-  const items: Array<{ uuid: string; name: string; typeLabel: string }> = []
-  scene?.traverse((child) => {
-    if (!child.userData?.isPhysicsObject) return
-    const type = child.userData?.physics?.type
-    items.push({
-      uuid: child.uuid,
-      name: child.name || '未命名物体',
-      typeLabel: type === 'static' ? '静态' : type === 'kinematic' ? '运动学' : '动态',
-    })
-  })
-  return items
-})
-
 // 预设来源：simulationStore 是**唯一**的预设目录（@/data/simulationPresets）。
 // 以前这里内联了另一套 id 不同的预设，深链接与预设目录因此永远对不上。
 const presets = computed(() => simulationStore.simulationPresets)
@@ -1188,22 +1146,6 @@ const setHighlight = (object: Object3D | null, highlighted: boolean) => {
       emissive.set(highlighted ? HIGHLIGHT_COLOR : 0x000000)
     })
   })
-}
-
-/**
- * 右栏物体列表的选中入口：按 uuid 找回场景物体，走与画布点选同一套
- * selectedObject / setHighlight。键盘与触屏用户不再只能点画布。
- */
-const selectSceneObject = (uuid: string) => {
-  const matches: Object3D[] = []
-  scene?.traverse((child) => {
-    if (child.userData?.isPhysicsObject && child.uuid === uuid) matches.push(child)
-  })
-  const target = matches[0]
-  if (!target) return
-  if (selectedObject.value) setHighlight(selectedObject.value, false)
-  selectedObject.value = target
-  setHighlight(target, true)
 }
 
 /**
@@ -2406,7 +2348,6 @@ onMounted(() => {
 <style scoped>
 .simulation-lab {
   height: 100vh;
-  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2545,14 +2486,14 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border: none;
   border-radius: 4px;
   background-color: transparent;
   color: var(--text-2);
   cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  transition: all 0.2s;
 }
 
 .toolbar-btn:hover {
@@ -2795,7 +2736,7 @@ onMounted(() => {
 
 .lab-env-group-label {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.2;
 }
 
@@ -2811,7 +2752,7 @@ onMounted(() => {
   color: var(--text-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: 11px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2831,7 +2772,7 @@ onMounted(() => {
 .lab-env-hint {
   margin: 2px 0 0;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
 }
 
@@ -2881,7 +2822,7 @@ onMounted(() => {
   }
 
   .impulse-count {
-    font-size: 12px;
+    font-size: 11px;
   }
 }
 
@@ -2995,70 +2936,6 @@ onMounted(() => {
   color: var(--text-1);
 }
 
-/* 场景物体列表：44px 行高，键盘 Tab 可逐项选中 */
-.object-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 180px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.object-picker-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 10px;
-  background-color: var(--bg-inset);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text-1);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
-}
-
-.object-picker-item:hover {
-  background-color: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
-.object-picker-item.active {
-  background-color: var(--accent-soft);
-  border-color: rgba(var(--accent-rgb), 0.4);
-  color: var(--accent);
-}
-
-.object-picker-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.object-picker-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.object-picker-type {
-  flex-shrink: 0;
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.object-picker-item.active .object-picker-type {
-  color: var(--accent);
-}
-
 /* 选中物体信息卡片：未选中时同区块上方渲染 EmptyState 空态 */
 .selected-object-info {
   display: flex;
@@ -3125,7 +3002,7 @@ onMounted(() => {
 .object-physics-hint {
   margin: 4px 0 0;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
 }
 

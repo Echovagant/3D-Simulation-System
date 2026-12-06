@@ -716,7 +716,7 @@ onBeforeUnmount(() => {
 .sim-seed-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 

@@ -1,25 +1,17 @@
 <template>
   <div class="preview-backdrop" @click.self="$emit('close')">
     <div
-      ref="dialogRef"
       class="preview-modal"
       role="dialog"
       aria-modal="true"
       :aria-label="`${model.name} 3D 预览`"
-      tabindex="-1"
     >
       <div class="preview-header">
         <div class="preview-title">
           <i class="fas fa-cube" aria-hidden="true"></i>
           <span>{{ model.name }} · 3D 预览</span>
         </div>
-        <button
-          class="preview-close"
-          type="button"
-          title="关闭"
-          aria-label="关闭"
-          @click="$emit('close')"
-        >
+        <button class="preview-close" type="button" title="关闭" aria-label="关闭" @click="$emit('close')">
           <i class="fas fa-times"></i>
         </button>
       </div>
@@ -54,7 +46,6 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
-import { useDialogA11y } from '@/composables/useDialogA11y'
 import { useModelStore } from '@/stores/modelStore'
 
 /** 归一后的目标最大边长（米）：保证不同尺度的模型在视口里大小一致 */
@@ -68,7 +59,6 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const modelStore = useModelStore()
-const dialogRef = ref<HTMLDivElement | null>(null)
 const containerRef = ref<HTMLDivElement | null>(null)
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 const errorMessage = ref('')
@@ -82,12 +72,10 @@ let resizeObserver: ResizeObserver | null = null
 let frameId = 0
 let disposed = false
 
-// 预览是叠在详情弹窗之上的第二层：共用弹窗栈，Esc/Tab 只作用于最上层
-useDialogA11y({
-  isOpen: () => !disposed,
-  dialogRef,
-  onClose: () => emit('close'),
-})
+const onKeydown = (event: KeyboardEvent): void => {
+  // 组件的唯一出口：让父级用 v-if 摘掉自己，卸载钩子统一收尾
+  if (event.key === 'Escape') emit('close')
+}
 
 const resize = (): void => {
   const container = containerRef.value
@@ -199,6 +187,7 @@ const setup = async (): Promise<void> => {
   } else {
     window.addEventListener('resize', resize)
   }
+  window.addEventListener('keydown', onKeydown)
 
   animate()
 
@@ -232,6 +221,7 @@ onBeforeUnmount(() => {
   } else {
     window.removeEventListener('resize', resize)
   }
+  window.removeEventListener('keydown', onKeydown)
   controls?.dispose()
   controls = null
   disposePreviewObject()
@@ -310,9 +300,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   padding: 6px;
   border-radius: var(--radius-sm);
-  transition:
-    color 0.2s ease,
-    background-color 0.2s ease;
+  transition: color 0.2s ease, background-color 0.2s ease;
 }
 
 .preview-close:hover {
