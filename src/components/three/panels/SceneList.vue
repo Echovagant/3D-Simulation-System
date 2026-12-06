@@ -248,9 +248,10 @@ watch(
 </script>
 
 <style scoped>
-/* 挂在编辑器右栏「场景」tab 下：tab 条已提供分隔与留白，这里不再重复画线 */
+/* 挂在编辑器右栏「场景」tab 下：分隔线由 tab 条提供，这里不再画线；
+   .side-body 本身不留白，内容区的留白在这里给，左右与 tab 条的 12px 对齐 */
 .scene-list {
-  padding: 0;
+  padding: 12px;
 }
 
 .scene-list h3 {
