@@ -381,6 +381,8 @@ const runSingle = async (
     wallClockMs: Date.now() - startedAt,
     // 失败时 finalDistance 仍是 Infinity：落成 null，界面显示为「—」
     finalDistance: Number.isFinite(finalDistance) ? finalDistance : null,
+    // 会话已在 finally 里销毁，审计行还在：凭这个 id 能回看逐步轨迹
+    ...(sessionId ? { sessionId } : {}),
     ...(llmMetrics as Partial<GymEvalRunResult>),
     ...(canceled ? { canceled: true } : {}),
     error,

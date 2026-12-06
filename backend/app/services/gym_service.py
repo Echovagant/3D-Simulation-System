@@ -270,21 +270,37 @@ def create_session(
     return session
 
 
+def _not_found(session_id: str) -> ApiError:
+    # 不属于该 owner 与不存在返回同一个码：不泄露会话存在性
+    return ApiError(
+        status_code=404,
+        code="gym_session_not_found",
+        message=f"Gym 会话不存在（进程重启会清空全部会话）：{session_id}",
+    )
+
+
 def _get(session_id: str, owner_token: str) -> GymSession:
     session = _sessions.get(session_id)
-    # 不属于该 owner 与不存在返回同一个码：不泄露会话存在性
     if session is None or session.owner_token != owner_token:
-        raise ApiError(
-            status_code=404,
-            code="gym_session_not_found",
-            message=f"Gym 会话不存在（进程重启会清空全部会话）：{session_id}",
-        )
+        raise _not_found(session_id)
     return session
 
 
 def ensure_owned(session_id: str, owner_token: str) -> GymSession:
     """校验会话归属；越权与不存在都抛 404。"""
     return _get(session_id, owner_token)
+
+
+def ensure_logs_readable(session_id: str, owner_token: str) -> None:
+    """日志读取的归属校验。
+
+    会话还在时与 ``ensure_owned`` 同一口径：别人的会话 404。会话已经销毁的
+    （评测的每次 run 跑完就销毁）不再报 404，只凭审计行上的 owner 过滤——
+    轨迹要留着能看；别的 owner 查这个 id 只会得到空列表，一行都拿不到。
+    """
+    session = _sessions.get(session_id)
+    if session is not None and session.owner_token != owner_token:
+        raise _not_found(session_id)
 
 
 def force_limit_for(mass: float) -> float:

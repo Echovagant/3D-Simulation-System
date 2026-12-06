@@ -214,6 +214,8 @@ async def _run_one(
         "wallClockMs": int((time.perf_counter() - started) * 1000),
         "finalDistance": final_distance if math.isfinite(final_distance) else None,
         "error": error,
+        # 会话在 finally 里已经销毁，但审计行还在：凭这个 id 能回看这一 run 的逐步轨迹
+        "sessionId": session_id or None,
     }
     if state is not None:
         # LLM 指标整组出现（规则策略不带），与前端「有没有 llmCalls」的判别一致

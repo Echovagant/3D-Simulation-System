@@ -81,6 +81,11 @@ export interface GymEvalRunResult {
   degradedAtStep?: number | null
   /** 软取消（未开始或中途停止） */
   canceled?: boolean
+  /**
+   * 这次运行用的 Gym 会话 id。会话跑完即销毁，审计行留在后端：
+   * 凭它拉 /logs 能回看逐步轨迹（旧结果没有这一项）。
+   */
+  sessionId?: string | null
 }
 
 /** 按策略汇总 */
@@ -246,6 +251,10 @@ const sanitizeResult = (raw: unknown): GymEvalRunResult | null => {
     finalDistance,
     ...llmMetrics,
     ...(raw.canceled === true ? { canceled: true } : {}),
+    // 这次 run 的会话 id：会话已销毁、审计行还在，凭它回看逐步轨迹；只认非空字符串
+    ...(typeof raw.sessionId === 'string' && raw.sessionId.trim()
+      ? { sessionId: raw.sessionId.trim() }
+      : {}),
     error: typeof raw.error === 'string' && raw.error ? raw.error : null,
   }
 }

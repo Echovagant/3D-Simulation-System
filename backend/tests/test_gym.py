@@ -484,3 +484,39 @@ def test_logs_cross_owner_is_404(gym: TestClient):
         f"/api/gym/sessions/{session_id}/logs", headers={"X-Owner-Token": OTHER_OWNER}
     )
     assert response.status_code == 404
+
+
+@pytest.fixture
+def fresh_sessions():
+    """这个文件的用例不清会话，累积到上限（32）后新建会 503：追加的用例自己腾位置。"""
+    from app.services import gym_service
+
+    gym_service._sessions.clear()
+    yield
+    gym_service._sessions.clear()
+
+
+@pytest.mark.usefixtures("fresh_sessions")
+def test_logs_survive_session_deletion(gym: TestClient):
+    """评测的每次 run 跑完会销毁会话：审计行要留得住、读得到，轨迹才能回看。"""
+    session_id = _create(gym)["sessionId"]
+    gym.post(f"/api/gym/sessions/{session_id}/step", json={"forceX": 5.0, "forceZ": 0.0})
+    gym.post(f"/api/gym/sessions/{session_id}/step", json={"forceX": 999.0, "forceZ": 0.0})
+    assert gym.delete(f"/api/gym/sessions/{session_id}").status_code == 204
+
+    response = gym.get(f"/api/gym/sessions/{session_id}/logs")
+    assert response.status_code == 200
+    assert [row["applied"] for row in response.json()] == [True, False]
+
+    # 别的 owner 查这个已销毁的 id：一行都拿不到
+    other = gym.get(f"/api/gym/sessions/{session_id}/logs", headers={"X-Owner-Token": OTHER_OWNER})
+    assert other.status_code == 200
+    assert other.json() == []
+
+
+def test_logs_of_unknown_session_is_empty(gym: TestClient):
+    """已销毁与从未存在分不开，所以都按「没有轨迹」处理：200 + 空列表。"""
+    response = gym.get("/api/gym/sessions/never-existed/logs")
+
+    assert response.status_code == 200
+    assert response.json() == []

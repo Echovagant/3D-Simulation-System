@@ -377,6 +377,41 @@ def test_worker_runs_every_task_policy_pair(client: TestClient, fake_queue: Fake
     assert body["summary"]["byPolicy"][0]["runs"] == 2
 
 
+def test_worker_results_carry_session_id_and_their_trail_is_readable(
+    client: TestClient, fake_queue: FakePool
+):
+    """run 结果带 sessionId；会话跑完即销毁，但凭它还能读到逐步轨迹。"""
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={
+                "id": "suite-trail",
+                "name": "轨迹",
+                "tasks": [_task("t1", target=(5.0, 0.0), max_steps=3)],
+            },
+            policies=["constant"],
+            concurrency=1,
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    (run,) = body["runs"]
+    assert isinstance(run["sessionId"], str) and run["sessionId"]
+    # 会话已经销毁（列表里没有），轨迹仍然读得到，步数与审计行一一对应
+    sessions = client.get("/api/gym/sessions", headers={"X-Owner-Token": OWNER}).json()
+    assert all(item["sessionId"] != run["sessionId"] for item in sessions)
+    trail = client.get(
+        f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
+    )
+    assert trail.status_code == 200
+    assert len(trail.json()) == run["steps"]
+
+
 def test_worker_survives_and_reports_per_run_errors(client: TestClient, fake_queue: FakePool):
     broken = _task("bad")
     broken["scene"] = {"id": "broken", "objects": []}

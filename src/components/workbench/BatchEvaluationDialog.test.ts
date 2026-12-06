@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import BatchEvaluationDialog from './BatchEvaluationDialog.vue'
+import WorkbenchTrail from './WorkbenchTrail.vue'
 import { useGymEvaluationStore } from '@/stores/gymEvaluationStore'
 import { summarizeGymEvalResults } from '@/services/gym/evaluate'
 import type { GymEvalRunResult } from '@/stores/gymEvaluationStore'
@@ -187,6 +188,175 @@ describe('BatchEvaluationDialog', () => {
     // rule-only 结果不渲染 LLM 指标行
     expect(wrapper.text()).not.toContain('LLM 调用数')
     expect(wrapper.text()).not.toContain('回落率')
+
+    wrapper.unmount()
+  })
+
+  it('有 LLM 结果：评分卡补上调用、token、回落率、被收窄与预算耗尽，并标出方向', async () => {
+    installOnlineFetch()
+    const pinia = createPinia()
+    seedSuite(pinia)
+    const evaluation = useGymEvaluationStore()
+    const results: GymEvalRunResult[] = [
+      {
+        taskId: 'task-1',
+        taskName: '任务 1',
+        policyId: 'constant',
+        success: true,
+        steps: 12,
+        totalReward: 2,
+        wallClockMs: 100,
+        finalDistance: 0.3,
+        error: null,
+      },
+      {
+        taskId: 'task-1',
+        taskName: '任务 1',
+        policyId: 'llm',
+        success: false,
+        steps: 30,
+        totalReward: 1,
+        wallClockMs: 900,
+        finalDistance: 1.2,
+        error: null,
+        llmCalls: 6,
+        promptTokens: 3000,
+        completionTokens: 420,
+        fallbackSteps: 3,
+        fallbackRate: 0.1,
+        clampedActions: 2,
+        budgetExhausted: true,
+      },
+    ]
+    evaluation.lastResults = results
+    evaluation.lastSummary = summarizeGymEvalResults(results, ['constant', 'llm'])
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const cards = wrapper.findAll('.bev-card').map((card) => card.text().replace(/\s+/g, ' ').trim())
+    expect(cards.some((text) => text.startsWith('LLM 调用（每次运行）'))).toBe(true)
+    expect(cards.some((text) => text.startsWith('token（每次运行）'))).toBe(true)
+    expect(cards.some((text) => text.startsWith('回落率'))).toBe(true)
+    expect(cards.some((text) => text.startsWith('被收窄的动作') && text.endsWith('2'))).toBe(true)
+    // 预算耗尽：1 次，分母是 LLM 运行数
+    expect(cards.some((text) => text.startsWith('预算耗尽') && text.includes('1') && text.includes('/ 1 次'))).toBe(true)
+    // 每个有方向的指标都标了「越高 / 越低越好」
+    expect(wrapper.text()).toContain('越高越好')
+    expect(wrapper.text()).toContain('越低越好')
+
+    // 对比表多出「被收窄动作」「预算耗尽」两行；明细行带上 LLM 一栏
+    expect(wrapper.text()).toContain('被收窄动作')
+    const llmCells = wrapper.findAll('.bev-llm-cell').map((cell) => cell.text())
+    expect(llmCells).toHaveLength(2)
+    expect(llmCells[0]).toBe('—')
+    expect(llmCells[1]).toContain('6 次')
+    expect(llmCells[1]).toContain('3420 token')
+    expect(llmCells[1]).toContain('回落 10.0%')
+    expect(llmCells[1]).toContain('收窄 2')
+    expect(llmCells[1]).toContain('预算耗尽')
+
+    wrapper.unmount()
+  })
+
+  it('结果行可以回看逐步轨迹：凭 sessionId 拉审计行，轨迹嵌在这一行下面', async () => {
+    const trailRow = (id: number, overrides: Record<string, unknown>) => ({
+      id,
+      ts: '2026-12-06T10:00:00',
+      ownerToken: 'owner',
+      sessionId: 'sess-run-1',
+      agentUuid: 'agent-1',
+      roundIndex: 0,
+      stepIndex: id - 1,
+      forceX: 5,
+      forceZ: 0,
+      forceLimit: 30,
+      applied: true,
+      errorCode: null,
+      distance: 4,
+      reward: 0.1,
+      terminated: false,
+      truncated: false,
+      latencyMs: 8,
+      ...overrides,
+    })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/gym/sessions') return jsonResponse([])
+      if (url.pathname === '/api/gym/sessions/sess-run-1/logs') {
+        // 会话跑完已销毁，审计行还在：一次拉全（后端单次上限 1000 条）
+        expect(url.searchParams.get('limit')).toBe('1000')
+        return jsonResponse([
+          trailRow(1, {}),
+          trailRow(2, {
+            applied: false,
+            forceX: 999,
+            errorCode: 'gym_force_out_of_range',
+            distance: null,
+            reward: null,
+          }),
+          trailRow(3, { distance: 0.4, terminated: true }),
+        ])
+      }
+      return jsonResponse(
+        { error: { code: 'http_error', message: `意外路径 ${url.pathname}`, detail: null } },
+        500,
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const pinia = createPinia()
+    const suite = seedSuite(pinia)
+    if (!suite) throw new Error('套件没建出来')
+    const evaluation = useGymEvaluationStore()
+    const base = {
+      taskId: 'task-1',
+      taskName: '任务 1',
+      success: true,
+      wallClockMs: 100,
+      finalDistance: 0.4,
+      error: null,
+    }
+    // 旧结果没有会话 id（constant），新结果有（proportional）
+    const results: GymEvalRunResult[] = [
+      { ...base, policyId: 'constant', steps: 3, totalReward: 1 },
+      { ...base, policyId: 'proportional', steps: 3, totalReward: 1, sessionId: 'sess-run-1' },
+    ]
+    // 走真实的落档路径：结果要经过 store 的清洗，会话 id 不能在这里被丢掉
+    evaluation.finishRun({
+      suite,
+      policies: ['constant', 'proportional'],
+      results,
+      wallClockMs: 100,
+    })
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const buttons = wrapper.findAll('.bev-trail-cell button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].text()).toBe('看轨迹')
+
+    await buttons[0].trigger('click')
+    await flushPromises()
+
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes('/api/gym/sessions/sess-run-1/logs')),
+    ).toBe(true)
+    const trail = wrapper.findComponent(WorkbenchTrail)
+    expect(trail.exists()).toBe(true)
+    expect(trail.findAll('.wb-log-row')).toHaveLength(3)
+    // 一次 run 是已跑完的整局：按时间先后从上往下读，和曲线的横轴一个方向
+    const steps = trail.findAll('.wb-log-row').map((row) => row.text())
+    expect(steps[0]).toContain('R0·S0')
+    expect(steps[1]).toContain('被拒')
+    expect(steps[2]).toContain('R0·S2')
+    expect(steps[2]).toContain('终局')
+    expect(buttons[0].text()).toBe('收起轨迹')
+
+    // 再点一次收起
+    await buttons[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(WorkbenchTrail).exists()).toBe(false)
 
     wrapper.unmount()
   })

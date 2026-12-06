@@ -6,7 +6,7 @@
 * ``GET    /api/gym/sessions``            列出在场会话
 * ``POST   /api/gym/sessions/{id}/reset`` 重建世界 → 初始观测
 * ``POST   /api/gym/sessions/{id}/step``  推进一步 → 观测 + reward + terminated/truncated
-* ``GET    /api/gym/sessions/{id}/logs``  取这个会话的动作审计日志
+* ``GET    /api/gym/sessions/{id}/logs``  取这个会话的动作审计日志（会话销毁后仍可读）
 * ``DELETE /api/gym/sessions/{id}``       销毁会话 → 204
 
 场景不合法是 422 ``gym_invalid_request``；回合结束后继续 step 是
@@ -131,7 +131,7 @@ async def step_gym_session(
 @router.get(
     "/sessions/{sessionId}/logs",
     response_model=list[GymStepLogItem],
-    summary="取一个会话的动作审计日志",
+    summary="取一个会话的动作审计日志（会话销毁后仍可读）",
 )
 def list_gym_logs(
     session_id: str = Path(alias="sessionId"),
@@ -141,8 +141,9 @@ def list_gym_logs(
     owner_token: str = Depends(require_owner_token),
     db: Session = Depends(get_session),
 ) -> list[GymStepLogItem]:
-    # 归属校验走同一入口：越权与不存在都是 404
-    gym_service.ensure_owned(session_id, owner_token)
+    # 归属校验：会话还在时越权是 404；会话已销毁的（评测 run 跑完就销毁）
+    # 凭审计行上的 owner 过滤，轨迹仍然读得到
+    gym_service.ensure_logs_readable(session_id, owner_token)
     rows = gym_audit.list_logs(db, owner_token, session_id, round_index=round_index, limit=limit)
     return [GymStepLogItem.model_validate(row, from_attributes=True) for row in rows]
 

@@ -678,6 +678,8 @@ class GymEvaluationRun(ApiModel):
 
     LLM 指标只在 LLM 策略的 run 上出现（规则策略为 None，响应里省略）——
     与前端 `typeof result.llmCalls === 'number'` 的判别口径一致。
+    ``sessionId`` 是这次 run 用过的会话：会话跑完即销毁，审计行留在库里，
+    凭它查日志端点能回看逐步轨迹；归属仍按 X-Owner-Token 校验。
     """
 
     task_id: str
@@ -697,6 +699,9 @@ class GymEvaluationRun(ApiModel):
     clamped_actions: int | None = None
     budget_exhausted: bool | None = None
     degraded_at_step: int | None = None
+    # 这次 run 用的 Gym 会话 id。会话跑完即销毁，审计行留在库里：
+    # 凭它调 ``GET /api/gym/sessions/{sessionId}/logs`` 能回看逐步轨迹。
+    session_id: str | None = None
     # 未开始或中途停止（软取消）
     canceled: bool | None = None
 

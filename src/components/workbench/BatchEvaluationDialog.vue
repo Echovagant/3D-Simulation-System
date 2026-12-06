@@ -323,17 +323,43 @@
                 <span>运行</span><strong>{{ summary.totalRuns }}</strong>
               </div>
               <div class="bev-card">
-                <span>成功率</span><strong>{{ formatPercent(summary.successRate) }}</strong>
+                <span>成功率<small class="bev-trend">越高越好</small></span>
+                <strong>{{ formatPercent(summary.successRate) }}</strong>
               </div>
               <div class="bev-card">
                 <span>平均步数</span><strong>{{ formatNumber(summary.avgSteps) }}</strong>
               </div>
               <div class="bev-card">
-                <span>平均 reward</span><strong>{{ formatNumber(summary.avgReward) }}</strong>
+                <span>平均 reward<small class="bev-trend">越高越好</small></span>
+                <strong>{{ formatNumber(summary.avgReward) }}</strong>
               </div>
               <div class="bev-card">
-                <span>平均耗时</span><strong>{{ formatDuration(summary.avgLatencyMs) }}</strong>
+                <span>平均耗时<small class="bev-trend">越低越好</small></span>
+                <strong>{{ formatDuration(summary.avgLatencyMs) }}</strong>
               </div>
+              <!-- LLM 策略的成本与风险：只看成功率会被便宜但鲁莽的策略骗过去 -->
+              <template v-if="llmRunStats">
+                <div class="bev-card">
+                  <span>LLM 调用（每次运行）<small class="bev-trend">越低越好</small></span>
+                  <strong>{{ formatNumber(llmRunStats.avgCalls) }}</strong>
+                </div>
+                <div class="bev-card">
+                  <span>token（每次运行）<small class="bev-trend">越低越好</small></span>
+                  <strong>{{ formatLargeNumber(llmRunStats.avgTokens) }}</strong>
+                </div>
+                <div class="bev-card">
+                  <span>回落率<small class="bev-trend">越低越好</small></span>
+                  <strong>{{ formatPercent(llmRunStats.avgFallbackRate) }}</strong>
+                </div>
+                <div class="bev-card">
+                  <span>被收窄的动作<small class="bev-trend">越低越好</small></span>
+                  <strong>{{ llmRunStats.clampedActions }}</strong>
+                </div>
+                <div class="bev-card">
+                  <span>预算耗尽<small class="bev-trend">越低越好</small></span>
+                  <strong>{{ llmRunStats.budgetExhausted }}<small class="bev-card-unit">/ {{ llmRunStats.runs }} 次</small></strong>
+                </div>
+              </template>
             </div>
 
             <!-- 策略对比：并排指标 + Δ，再按任务拆开看差异来自哪条 -->
@@ -356,7 +382,12 @@
                 </thead>
                 <tbody>
                   <tr v-for="metric in compareMetrics" :key="metric.key">
-                    <td>{{ metric.label }}</td>
+                    <td>
+                      {{ metric.label }}
+                      <small v-if="metric.better" class="bev-trend">
+                        {{ metric.better === 'higher' ? '越高越好' : '越低越好' }}
+                      </small>
+                    </td>
                     <td
                       v-for="(row, index) in comparison.policies"
                       :key="row.policyId"
@@ -439,14 +470,17 @@
                   <th>步数</th>
                   <th>reward</th>
                   <th>耗时</th>
+                  <th>LLM（调用 · token · 回落）</th>
                   <th>错误</th>
+                  <th>轨迹</th>
                 </tr>
               </thead>
               <tbody>
-                <tr
+                <template
                   v-for="(result, index) in evaluation.lastResults"
                   :key="`${result.taskId}-${result.policyId}-${index}`"
                 >
+                <tr>
                   <td>{{ result.taskName }}</td>
                   <td>{{ policyLabel(result.policyId) }}</td>
                   <td :class="{ 'bev-ok': result.success, 'bev-bad': !result.success }">
@@ -455,8 +489,54 @@
                   <td>{{ result.steps }}</td>
                   <td>{{ formatNumber(result.totalReward) }}</td>
                   <td>{{ formatDuration(result.wallClockMs) }}</td>
+                  <td class="bev-llm-cell">
+                    <template v-if="typeof result.llmCalls === 'number'">
+                      {{ result.llmCalls }} 次 ·
+                      {{ formatLargeNumber((result.promptTokens ?? 0) + (result.completionTokens ?? 0)) }} token ·
+                      回落 {{ formatPercent(result.fallbackRate ?? 0) }}
+                      <span v-if="(result.clampedActions ?? 0) > 0" class="bev-warn">
+                        收窄 {{ result.clampedActions }}
+                      </span>
+                      <span v-if="result.budgetExhausted" class="bev-bad">预算耗尽</span>
+                    </template>
+                    <template v-else>—</template>
+                  </td>
                   <td class="bev-error-cell">{{ result.error ?? '—' }}</td>
+                  <td class="bev-trail-cell">
+                    <button
+                      v-if="result.sessionId"
+                      type="button"
+                      class="bev-mini-btn"
+                      @click="toggleTrail(result, index)"
+                    >
+                      {{ trailKey === trailRowKey(result, index) ? '收起轨迹' : '看轨迹' }}
+                    </button>
+                    <span
+                      v-else
+                      class="bev-hint"
+                      title="这次运行的结果里没有会话 id（旧版本后端跑的），回看不了轨迹"
+                    >
+                      —
+                    </span>
+                  </td>
                 </tr>
+                <!-- 逐步轨迹：会话跑完就销毁了，审计行还在后端，现拉现看 -->
+                <tr v-if="trailKey === trailRowKey(result, index)">
+                  <td colspan="9" class="bev-trail-panel">
+                    <p v-if="trail.loading" class="bev-hint">正在拉这次运行的逐步轨迹…</p>
+                    <p v-else-if="trail.error" class="bev-error">{{ trail.error }}</p>
+                    <div v-else class="bev-trail-scroll">
+                      <WorkbenchTrail
+                        :rows="trail.logs"
+                        :expanded-id="trailExpandedId"
+                        empty-text="这次运行一步都没有走（开局就在目标里）。"
+                        @toggle="toggleTrailRow"
+                        @jump="expandTrailRow"
+                      />
+                    </div>
+                  </td>
+                </tr>
+                </template>
               </tbody>
             </table>
 
@@ -489,7 +569,7 @@ import {
   type GymPolicyComparison,
 } from '@/services/gym/evaluate'
 import { llmCallBudget } from '@/services/gym/llmPolicy'
-import { listGymSessions } from '@/services/api/gymWorkbench'
+import { listGymLogs, listGymSessions, type GymStepLogItem } from '@/services/api/gymWorkbench'
 import { listLlmKeys } from '@/services/api/llm'
 import { ApiError, isApiUnavailable } from '@/services/api/client'
 import {
@@ -502,10 +582,12 @@ import {
 import {
   useGymEvaluationStore,
   type GymEvalPolicyId,
+  type GymEvalRunResult,
   type GymTask,
   type GymTaskSuite,
 } from '@/stores/gymEvaluationStore'
 import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
+import WorkbenchTrail from './WorkbenchTrail.vue'
 import { useLlmStore } from '@/stores/llmStore'
 
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -700,10 +782,103 @@ const deltaClassOf = (value: number | null): string => {
 interface CompareMetric {
   key: string
   label: string
+  /** 这个指标是越大越好还是越小越好；没有明确方向的留空 */
+  better: 'higher' | 'lower' | null
   value: (row: GymPolicyComparison) => string
   delta: (row: GymPolicyComparison) => string
   deltaClass: (row: GymPolicyComparison) => string
 }
+
+const mean = (values: number[]): number =>
+  values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
+
+const finiteOrZero = (value: number | undefined): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : 0
+
+/** 跑过 LLM 的那几次运行 */
+const llmResults = computed(() =>
+  evaluation.lastResults.filter((result) => typeof result.llmCalls === 'number'),
+)
+
+/** 正在回看轨迹的那一行（任务-策略-序号）；null = 都收起 */
+const trailKey = ref<string | null>(null)
+const trail = ref<{ loading: boolean; logs: GymStepLogItem[]; error: string }>({
+  loading: false,
+  logs: [],
+  error: '',
+})
+const trailExpandedId = ref<number | null>(null)
+
+const trailRowKey = (result: GymEvalRunResult, index: number): string =>
+  `${result.taskId}-${result.policyId}-${index}`
+
+/** 展开 / 收起某一次运行的逐步轨迹 */
+const toggleTrail = async (result: GymEvalRunResult, index: number): Promise<void> => {
+  const key = trailRowKey(result, index)
+  if (trailKey.value === key) {
+    trailKey.value = null
+    return
+  }
+  if (!result.sessionId) return
+  trailKey.value = key
+  trailExpandedId.value = null
+  trail.value = { loading: true, logs: [], error: '' }
+  try {
+    // 一次运行最多 300 步上下：一次拉全（后端单次上限 1000 条）
+    const logs = await listGymLogs(llmStore.ownerToken, result.sessionId, { limit: 1000 })
+    // 等待期间可能已经切到别的行：只认当前这一行的结果
+    if (trailKey.value === key) trail.value = { loading: false, logs, error: '' }
+  } catch (caught) {
+    if (trailKey.value === key) {
+      trail.value = {
+        loading: false,
+        logs: [],
+        error: `轨迹拉不到：${caught instanceof Error ? caught.message : String(caught)}`,
+      }
+    }
+  }
+}
+
+const toggleTrailRow = (id: number): void => {
+  trailExpandedId.value = trailExpandedId.value === id ? null : id
+}
+
+const expandTrailRow = (id: number): void => {
+  trailExpandedId.value = id
+}
+
+/** LLM 运行的成本与风险：调用、token、回落率取平均，被收窄与预算耗尽按次数合计 */
+const llmRunStats = computed(() => {
+  const runs = llmResults.value
+  if (runs.length === 0) return null
+  return {
+    runs: runs.length,
+    avgCalls: mean(runs.map((result) => finiteOrZero(result.llmCalls))),
+    avgTokens: mean(
+      runs.map((result) => finiteOrZero(result.promptTokens) + finiteOrZero(result.completionTokens)),
+    ),
+    avgFallbackRate: mean(runs.map((result) => finiteOrZero(result.fallbackRate))),
+    clampedActions: runs.reduce((sum, result) => sum + finiteOrZero(result.clampedActions), 0),
+    budgetExhausted: runs.filter((result) => result.budgetExhausted === true).length,
+  }
+})
+
+/** 每个策略各自的被收窄动作（平均）与预算耗尽次数：汇总里没有这两项，按明细数 */
+const llmPolicyExtras = computed(() => {
+  const byPolicy = new Map<string, { clamped: number[]; exhausted: number }>()
+  for (const result of llmResults.value) {
+    const entry = byPolicy.get(result.policyId) ?? { clamped: [], exhausted: 0 }
+    if (typeof result.clampedActions === 'number') entry.clamped.push(result.clampedActions)
+    if (result.budgetExhausted === true) entry.exhausted += 1
+    byPolicy.set(result.policyId, entry)
+  }
+  return Object.fromEntries(
+    [...byPolicy].map(([policyId, entry]) => [
+      policyId,
+      { avgClamped: entry.clamped.length ? mean(entry.clamped) : null, exhausted: entry.exhausted },
+    ]),
+  )
+})
 
 /** 结果里是否真的跑过 LLM（决定对比表是否追加 LLM 行） */
 const hasLlmMetrics = computed(
@@ -715,6 +890,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
   const metrics: CompareMetric[] = [
     {
       key: 'runs',
+      better: null,
       label: '运行数',
       value: (row) => String(row.runs),
       delta: (row) => signedNumber(row.runsDelta, 0),
@@ -722,6 +898,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
     },
     {
       key: 'successRate',
+      better: 'higher',
       label: '成功率',
       value: (row) => formatPercent(row.successRate),
       delta: (row) => signedPercent(row.successRateDelta),
@@ -729,6 +906,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
     },
     {
       key: 'avgSteps',
+      better: null,
       label: '平均步数',
       value: (row) => formatNumber(row.avgSteps),
       delta: (row) => signedNumber(row.avgStepsDelta),
@@ -736,6 +914,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
     },
     {
       key: 'avgReward',
+      better: 'higher',
       label: '平均 reward',
       value: (row) => formatNumber(row.avgReward),
       delta: (row) => signedNumber(row.avgRewardDelta),
@@ -743,6 +922,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
     },
     {
       key: 'avgFinalDistance',
+      better: 'lower',
       label: '平均最终距离',
       value: (row) => formatDistance(row.avgFinalDistance),
       delta: (row) => signedOrDash(row.avgFinalDistanceDelta),
@@ -750,6 +930,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
     },
     {
       key: 'errors',
+      better: 'lower',
       label: '错误数',
       value: (row) => String(row.errors),
       delta: (row) => signedNumber(row.errorsDelta, 0),
@@ -757,12 +938,14 @@ const compareMetrics = computed<CompareMetric[]>(() => {
     },
   ]
 
-  // 只有真的存在 LLM 结果时才追加这三行，rule-only 对比表保持原样
+  // 只有真的存在 LLM 结果时才追加这几行，rule-only 对比表保持原样
   if (hasLlmMetrics.value) {
+    const extras = (row: GymPolicyComparison) => llmPolicyExtras.value[row.policyId]
     metrics.push(
       {
         key: 'avgLlmCalls',
         label: 'LLM 调用数',
+        better: 'lower',
         value: (row) => (typeof row.avgLlmCalls === 'number' ? formatNumber(row.avgLlmCalls) : '—'),
         delta: () => '',
         deltaClass: () => '',
@@ -770,6 +953,7 @@ const compareMetrics = computed<CompareMetric[]>(() => {
       {
         key: 'avgTokens',
         label: 'LLM token',
+        better: 'lower',
         value: (row) => {
           if (typeof row.avgPromptTokens !== 'number') return '—'
           return formatLargeNumber((row.avgPromptTokens ?? 0) + (row.avgCompletionTokens ?? 0))
@@ -780,8 +964,28 @@ const compareMetrics = computed<CompareMetric[]>(() => {
       {
         key: 'avgFallbackRate',
         label: '回落率',
+        better: 'lower',
         value: (row) =>
           typeof row.avgFallbackRate === 'number' ? formatPercent(row.avgFallbackRate) : '—',
+        delta: () => '',
+        deltaClass: () => '',
+      },
+      {
+        key: 'avgClamped',
+        label: '被收窄动作',
+        better: 'lower',
+        value: (row) => {
+          const extra = extras(row)
+          return extra?.avgClamped === null || extra === undefined ? '—' : formatNumber(extra.avgClamped)
+        },
+        delta: () => '',
+        deltaClass: () => '',
+      },
+      {
+        key: 'budgetExhausted',
+        label: '预算耗尽',
+        better: 'lower',
+        value: (row) => String(extras(row)?.exhausted ?? 0),
         delta: () => '',
         deltaClass: () => '',
       },
@@ -1785,6 +1989,43 @@ onBeforeUnmount(() => {
 .bev-card span {
   font-size: 10px;
   color: var(--text-3);
+}
+
+/* 指标的方向标注：这个数是越大越好还是越小越好 */
+.bev-trend {
+  margin-left: 6px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.bev-card-unit {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.bev-llm-cell {
+  white-space: nowrap;
+}
+
+.bev-llm-cell .bev-warn,
+.bev-llm-cell .bev-bad {
+  margin-left: 6px;
+}
+
+.bev-trail-cell {
+  white-space: nowrap;
+}
+
+/* 逐步轨迹的回看区：嵌在结果表的那一行下面，自己滚动 */
+.bev-trail-panel {
+  padding: 8px 10px 10px;
+}
+
+.bev-trail-scroll {
+  display: flex;
+  height: 340px;
 }
 
 .bev-card strong {

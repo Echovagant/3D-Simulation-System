@@ -19,7 +19,7 @@
 | `GET` | `/api/gym/sessions` | `list_gym_sessions_api_gym_sessions_get` | 列出在场会话 |
 | `POST` | `/api/gym/sessions` | `create_gym_session_api_gym_sessions_post` | 建一个 Gym 会话 |
 | `DELETE` | `/api/gym/sessions/{sessionId}` | `delete_gym_session_api_gym_sessions__sessionId__delete` | 销毁会话 |
-| `GET` | `/api/gym/sessions/{sessionId}/logs` | `list_gym_logs_api_gym_sessions__sessionId__logs_get` | 取一个会话的动作审计日志 |
+| `GET` | `/api/gym/sessions/{sessionId}/logs` | `list_gym_logs_api_gym_sessions__sessionId__logs_get` | 取一个会话的动作审计日志（会话销毁后仍可读） |
 | `POST` | `/api/gym/sessions/{sessionId}/reset` | `reset_gym_session_api_gym_sessions__sessionId__reset_post` | 重建世界回到初始状态 |
 | `POST` | `/api/gym/sessions/{sessionId}/step` | `step_gym_session_api_gym_sessions__sessionId__step_post` | 推进一步（施加水平冲量） |
 | `GET` | `/api/health` | `health_api_health_get` | 存活探针 |
