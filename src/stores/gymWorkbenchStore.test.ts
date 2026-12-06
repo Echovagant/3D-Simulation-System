@@ -283,10 +283,11 @@ describe('gymWorkbenchStore', () => {
   })
 
   it('step 422 越界力：修复指令原文透传，上一次成功结果不被清掉', async () => {
-    installFetch()
+    const fetchMock = installFetch()
     const store = useGymWorkbenchStore()
     await store.createSession({ scene: { objects: [{}] } })
     await store.stepCurrent(5, 0)
+    const logsBefore = countLogCalls(fetchMock)
 
     stepMode = 'over'
     const ok = await store.stepCurrent(999, 0)
@@ -297,6 +298,8 @@ describe('gymWorkbenchStore', () => {
     expect(store.stepError).toBe(store.repairHint?.message)
     // 上一次成功的执行结果还在，界面能对照着看
     expect(store.lastStep?.reward).toBe(0.1)
+    // 被拒的这一步后端记了审计行：立刻拉一次，不等下一次轮询
+    expect(countLogCalls(fetchMock)).toBe(logsBefore + 1)
   })
 
   it('step 409 回合已结束：进 stepError，不算修复指令', async () => {
@@ -347,6 +350,48 @@ describe('gymWorkbenchStore', () => {
       ([input]) => String(input).includes('/logs?round=1'),
     )
     expect(filtered.length).toBeGreaterThan(0)
+  })
+
+  it('暂停刷新：轮询不再打日志端点；恢复后立刻拉一次最新', async () => {
+    vi.useFakeTimers()
+    const fetchMock = installFetch()
+    const store = useGymWorkbenchStore()
+    await store.createSession({ scene: { objects: [{}] } })
+    const baseline = countLogCalls(fetchMock)
+
+    store.setAuditPaused(true)
+    expect(store.auditPaused).toBe(true)
+    // 轮询本身还在跑，只是暂停期间不拉；这一步成功也不触发刷新
+    await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS * 3)
+    await store.stepCurrent(5, 0)
+    expect(countLogCalls(fetchMock)).toBe(baseline)
+    expect(store.auditPollingActive).toBe(true)
+
+    // 重复设置同一个值不多拉
+    store.setAuditPaused(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(countLogCalls(fetchMock)).toBe(baseline)
+
+    store.setAuditPaused(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.auditPaused).toBe(false)
+    expect(countLogCalls(fetchMock)).toBe(baseline + 1)
+
+    // 恢复后轮询照旧
+    await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+    expect(countLogCalls(fetchMock)).toBe(baseline + 2)
+  })
+
+  it('暂停状态下切换会话：恢复自动刷新', async () => {
+    installFetch()
+    const store = useGymWorkbenchStore()
+    await store.createSession({ scene: { objects: [{}] } })
+    store.setAuditPaused(true)
+
+    store.selectSession('sess-1')
+
+    expect(store.auditPaused).toBe(false)
+    await vi.waitFor(() => expect(store.logs).toHaveLength(1))
   })
 
   it('卸载清理：stop 之后不再轮询', async () => {

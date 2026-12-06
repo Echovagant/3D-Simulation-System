@@ -147,6 +147,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   const logsError = ref('')
   /** 审计日志的回合过滤（undefined = 全部回合） */
   const logRoundFilter = ref<number | undefined>(undefined)
+  /** 审计流暂停刷新：用户要看某几行时不被轮询打断；恢复时立刻拉一次最新 */
+  const auditPaused = ref(false)
   /** 正在提交动作 */
   const stepping = ref(false)
   /** 最近一次执行的决策来源（null = 本次选中会话还没发过动作） */
@@ -193,10 +195,10 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   )
   /** 轮询是否在跑（组件冒烟测试用它断言卸载清理） */
   // ---- 内部 ----
-  /** 拉一次审计日志（当前会话）；失败不中断轮询，错误写进 logsError */
+  /** 拉一次审计日志（当前会话）；失败不中断轮询，错误写进 logsError。暂停刷新时不拉。 */
   const fetchLogs = async (): Promise<void> => {
     const sessionId = currentSessionId.value
-    if (!sessionId) return
+    if (!sessionId || auditPaused.value) return
     const query: GymLogQuery = { limit: 200 }
     if (logRoundFilter.value !== undefined) query.round = logRoundFilter.value
     try {
@@ -249,6 +251,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   /** 选中一个会话：清掉上一场的执行痕迹，立刻拉一次审计流并开始轮询 */
   const selectSession = (sessionId: string): void => {
     stopAuditPolling()
+    // 暂停是针对「正在看的那份列表」的；换会话就恢复自动刷新
+    auditPaused.value = false
     currentSessionId.value = sessionId
     // 参数回显来自 create/reset 响应，列表里没有——切会话（含取消选中）时
     // 把旧回显摘掉，等下一次 create/reset 再补上，不拿旧会话的口径冒充当前会话的
@@ -330,6 +334,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     ) {
       repairHint.value = { code: error.code, message: error.message }
       stepError.value = error.message
+      // 被拒的这一步后端也记了审计行：立刻拉一次，动作与「被拒」的因果关系当场可见
+      void fetchLogs()
     } else {
       stepError.value = describeError(error, '后端不可达，这一步没送出去')
     }
@@ -631,6 +637,13 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     void fetchLogs()
   }
 
+  /** 暂停 / 恢复审计流刷新；恢复时立刻拉一次最新（轮询本身没停，只是暂停期间不拉） */
+  const setAuditPaused = (paused: boolean): void => {
+    if (auditPaused.value === paused) return
+    auditPaused.value = paused
+    if (!paused) void fetchLogs()
+  }
+
   // ---- 记忆动作 ----
   /**
    * 拉记忆列表（owner 维度）；有关键词走检索（后端按衰减打分），否则最近优先。
@@ -747,6 +760,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     logs,
     logsError,
     logRoundFilter,
+    auditPaused,
     stepping,
     creating,
     auditPollingActive,
@@ -775,6 +789,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     resetCurrent,
     deleteCurrent,
     setLogRoundFilter,
+    setAuditPaused,
     fetchMemories,
     createMemory,
     deleteMemory,
