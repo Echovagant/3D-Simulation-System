@@ -56,5 +56,6 @@ clients/gym-client/.venv/
 # 本地工具产物
 .arts/
 .qoder-credits/
+.security/
 .superpowers/
 docs/superpowers/

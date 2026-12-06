@@ -555,7 +555,11 @@ def _add_object(world: Any, raw: Mapping[str, Any], params: SimulationParams) ->
 
         # 静态模型优先网格级碰撞：凹模型用凸包会把洞填实。
         # 动态/运动学仍用凸包（Rapier 对动态 trimesh 的接触求解不可靠）。
-        mesh = _scaled_mesh(physics, size, sx, sy, sz) if physics_type == "static" else None
+        mesh = (
+            _scaled_mesh(physics, size, sx, sy, sz)
+            if physics_type == "static" and isinstance(physics, Mapping)
+            else None
+        )
         if mesh:
             fallback_half = half_extents or (1.0, 1.0, 1.0)
             builder = _collider_builder(
