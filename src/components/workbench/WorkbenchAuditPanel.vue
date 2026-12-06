@@ -2,6 +2,18 @@
   <section class="wb-panel" aria-label="审计流面板">
     <div class="wb-panel-head">
       <h3 class="wb-panel-title">审计流</h3>
+      <button
+        type="button"
+        class="wb-mini-btn wb-pause-btn"
+        :class="{ active: store.auditPaused }"
+        :title="store.auditPaused ? '恢复自动刷新，并拉一次最新' : '先不刷新，方便慢慢看'"
+        @click="togglePause"
+      >
+        {{ store.auditPaused ? '继续刷新' : '暂停刷新' }}
+      </button>
+    </div>
+    <!-- 三个筛选并排一行：面板窄时最后一个自动换到下一行 -->
+    <div class="wb-panel-filters">
       <select
         v-model.number="roundModel"
         class="wb-round-select"
@@ -17,15 +29,17 @@
         <option value="rejected">被拒</option>
         <option value="ended">终局 / 截断</option>
       </select>
-      <button
-        type="button"
-        class="wb-mini-btn wb-pause-btn"
-        :class="{ active: store.auditPaused }"
-        :title="store.auditPaused ? '恢复自动刷新，并拉一次最新' : '先不刷新，方便慢慢看'"
-        @click="togglePause"
+      <select
+        v-model="sourceModel"
+        class="wb-round-select"
+        aria-label="来源过滤"
+        title="只看力是谁定的某一种条目"
       >
-        {{ store.auditPaused ? '继续刷新' : '暂停刷新' }}
-      </button>
+        <option value="all">全部来源</option>
+        <option v-for="source in sourceOptions" :key="sourceKey(source)" :value="sourceKey(source)">
+          {{ sourceLabel(source) }}
+        </option>
+      </select>
     </div>
 
     <p v-if="!store.currentSessionId" class="wb-empty-line">选中会话后这里开始滚动审计流。</p>
@@ -48,7 +62,7 @@
       </p>
 
       <!--
-        表格按筛选结果显示，曲线始终画全程：筛「被拒」时也看得到这几步落在整局的什么位置。
+        表格按筛选结果显示，曲线始终画全程：筛「被拒」或「LLM」时也看得到这几步落在整局的什么位置。
         换会话时整块重建，展开行与滚动位置自然归零。
         点一行 = 选中那一步：视口画它的快照，详情停靠在视口旁边（表格窄，不在这里展开）；
         再点一次或点「回到最新」取消，自己发了新动作也会取消。
@@ -70,6 +84,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useGymWorkbenchStore, AUDIT_POLL_INTERVAL_MS } from '@/stores/gymWorkbenchStore'
+import type { GymStepLogItem, GymStepLogSource } from '@/services/api/gymWorkbench'
+import { sourceLabel } from '@/services/gym/stepTrace'
 import WorkbenchTrail from './WorkbenchTrail.vue'
 
 /** 回合过滤下拉里「全部」的哨兵值（select 的 value 只能是字符串，用 NaN 当哨兵不稳） */
@@ -108,9 +124,29 @@ const matchesStatus = (item: RowLike, status: StatusFilter): boolean => {
   return item.terminated || item.truncated
 }
 
+/** 来源筛选同样只在界面上做；「这一步的力是谁定的」 */
+type SourceFilter = 'all' | 'none' | GymStepLogSource
+const sourceModel = ref<SourceFilter>('all')
+
+/** 来源的固定顺序：下拉里按这个次序列，叫法与表格、步详情是同一套 */
+const SOURCE_ORDER: Array<GymStepLogSource | null> = ['manual', 'llm', 'rule', 'client', null]
+
+/** 旧行没有来源，下拉里用 none 指它（select 的值只能是字符串） */
+const sourceKey = (source: GymStepLogSource | null): SourceFilter => source ?? 'none'
+
+/** 只列这个会话里出现过的来源，免得选到一个空结果 */
+const sourceOptions = computed(() =>
+  SOURCE_ORDER.filter((source) => store.logs.some((item) => item.source === source)),
+)
+
+const matchesSource = (item: Pick<GymStepLogItem, 'source'>, filter: SourceFilter): boolean =>
+  filter === 'all' || sourceKey(item.source) === filter
+
 /** 按筛选后的日志，最新在最上 */
 const visibleLogs = computed(() =>
-  [...store.logs].filter((item) => matchesStatus(item, statusModel.value)).reverse(),
+  [...store.logs]
+    .filter((item) => matchesStatus(item, statusModel.value) && matchesSource(item, sourceModel.value))
+    .reverse(),
 )
 
 /** 切换会话时把过滤重置：旧会话的回合号对不上新会话 */
@@ -119,6 +155,7 @@ watch(
   () => {
     if (roundModel.value !== EMPTY_ROUND) roundModel.value = EMPTY_ROUND
     statusModel.value = 'all'
+    sourceModel.value = 'all'
   },
 )
 
@@ -127,10 +164,12 @@ const toggleRow = (id: number): void => {
   store.viewStep(store.viewedStep?.id === id ? null : id)
 }
 
-/** 点了曲线上的某一步：被筛掉的先放回表格，再选中并滚到那一行 */
+/** 点了曲线上的某一步：被筛掉的先放回表格（只放开把它挡掉的那一个筛选），再选中并滚到那一行 */
 const jumpToRow = async (id: number): Promise<void> => {
-  if (statusModel.value !== 'all' && !visibleLogs.value.some((item) => item.id === id)) {
-    statusModel.value = 'all'
+  const target = store.logs.find((item) => item.id === id)
+  if (target) {
+    if (!matchesStatus(target, statusModel.value)) statusModel.value = 'all'
+    if (!matchesSource(target, sourceModel.value)) sourceModel.value = 'all'
   }
   store.viewStep(id)
   await nextTick()
@@ -154,6 +193,13 @@ const togglePause = (): void => {
 .wb-panel-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.wb-panel-filters {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -166,6 +212,7 @@ const togglePause = (): void => {
 }
 
 .wb-round-select {
+  flex: 1 1 auto;
   min-width: 0;
   padding: 4px 6px;
   background: var(--bg-inset);

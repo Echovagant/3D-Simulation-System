@@ -8,7 +8,7 @@ import type { GymObservation, GymStepLogItem } from '@/services/api/gymWorkbench
 
 /**
  * 审计流面板：表格化后的读法。
- * - 最新在最上，数字对齐；结果可以筛选；
+ * - 最新在最上，数字对齐；结果与来源可以筛选，两个筛选能叠加；
  * - 点一行展开详情，被拒的行把错误码翻成白话；
  * - 距离曲线随已施加的步画出，被拒的步打红杠；
  * - 暂停刷新只是不再拉，轮询本身不停。
@@ -291,6 +291,92 @@ describe('WorkbenchAuditPanel', () => {
     expect(store.viewedStepId).toBeNull()
     expect(store.viewportObservation).toStrictEqual(latest)
     expect(wrapper.find('[data-testid="wb-replay-line"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('来源筛选：只列这个会话里出现过的来源；与结果筛选可以叠加；换会话归零', async () => {
+    const logs = [
+      row(1, { source: 'manual' }),
+      row(2, { source: 'llm', sourceMeta: { model: 'stub-model' } }),
+      row(3, {
+        applied: false,
+        distance: null,
+        reward: null,
+        source: 'llm',
+        sourceMeta: { model: 'stub-model' },
+      }),
+      row(4, { source: 'rule', sourceMeta: { policyId: 'constant' } }),
+    ]
+    const { store, wrapper } = mountWithLogs(logs)
+    const source = wrapper.find('select[aria-label="来源过滤"]')
+    const status = wrapper.find('select[aria-label="结果过滤"]')
+
+    // 按固定次序列；这个会话里没有「外部」「未记录」，就不列
+    expect(source.findAll('option').map((item) => item.text())).toEqual([
+      '全部来源',
+      '人工',
+      'LLM',
+      '规则',
+    ])
+
+    await source.setValue('llm')
+    expect(rowTexts(wrapper)).toHaveLength(2)
+    // 两步都是 LLM：正常施加的那步格子里写 LLM，被拒的那步写「被拒」
+    expect(wrapper.findAll('.wb-source-text').map((item) => item.text())).toEqual(['LLM'])
+
+    // 叠加：LLM 里被拒的只有一步
+    await status.setValue('rejected')
+    expect(rowTexts(wrapper)).toHaveLength(1)
+    expect(rowTexts(wrapper)[0]).toContain('R0·S2')
+    // 被拒的行那一格写「被拒」，不给它塞来源
+    expect(wrapper.findAll('.wb-source-text')).toHaveLength(0)
+
+    // 只放开结果：LLM 的两步都回来，来源筛选还在
+    await status.setValue('all')
+    expect(rowTexts(wrapper)).toHaveLength(2)
+
+    // 换会话：筛选归零
+    store.currentSessionId = 'sess-2'
+    await flushPromises()
+    expect((source.element as HTMLSelectElement).value).toBe('all')
+    expect((status.element as HTMLSelectElement).value).toBe('all')
+
+    wrapper.unmount()
+  })
+
+  it('旧行按「未记录」筛；点曲线跳到被筛掉的那一步时，只放开把它挡掉的那个筛选', async () => {
+    // 四步里第 2 步是补留档之前写的旧行
+    const logs = [row(1, { source: 'manual' }), row(2), row(3, { source: 'manual' }), row(4, { source: 'manual' })]
+    const { store, wrapper } = mountWithLogs(logs)
+    const source = wrapper.find('select[aria-label="来源过滤"]')
+    const status = wrapper.find('select[aria-label="结果过滤"]')
+    expect(source.findAll('option').map((item) => item.text())).toEqual(['全部来源', '人工', '未记录'])
+
+    await source.setValue('none')
+    expect(rowTexts(wrapper)).toHaveLength(1)
+    expect(rowTexts(wrapper)[0]).toContain('R0·S1')
+
+    // 筛「人工」：曲线上点第 2 步（未记录）→ 来源筛选放开，选中那一行
+    await source.setValue('manual')
+    expect(rowTexts(wrapper)).toHaveLength(3)
+    const chart = wrapper.find('.wb-spark')
+    chart.element.getBoundingClientRect = () =>
+      ({ left: 100, top: 0, right: 400, bottom: 120, width: 300, height: 120 }) as DOMRect
+    await chart.trigger('click', { clientX: 200 })
+
+    expect((source.element as HTMLSelectElement).value).toBe('all')
+    expect(store.viewedStepId).toBe(2)
+    expect(wrapper.find('.wb-log-row.open').text()).toContain('R0·S1')
+
+    // 两个筛选都挡着第 2 步时一起放开
+    await source.setValue('manual')
+    await status.setValue('ended')
+    expect(rowTexts(wrapper)).toHaveLength(0)
+    await chart.trigger('click', { clientX: 200 })
+    expect((source.element as HTMLSelectElement).value).toBe('all')
+    expect((status.element as HTMLSelectElement).value).toBe('all')
+    expect(store.viewedStepId).toBe(2)
 
     wrapper.unmount()
   })

@@ -130,4 +130,44 @@ describe('WorkbenchStepDetail', () => {
 
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
+
+  it('走托管通道的步：来源里写一共几次调用，下面把每次调用列出来', () => {
+    const wrapper = mount(WorkbenchStepDetail, {
+      props: {
+        row: row({ source: 'llm', sourceMeta: { model: 'stub-model', callAuditIds: [12, 13] } }),
+      },
+      // 调用记录那一块自己拉数据；这里只看它拿到的行号对不对
+      global: {
+        stubs: {
+          WorkbenchCallRecords: {
+            props: ['ids'],
+            template: '<div class="call-stub">{{ ids.join(",") }}</div>',
+          },
+        },
+      },
+    })
+    const text = textOf(wrapper)
+
+    expect(text).toContain('共 2 次（#12、#13）')
+    expect(wrapper.find('.call-stub').text()).toBe('12,13')
+    // 调用记录那一块紧跟在来源明细后面
+    const lists = wrapper.element.querySelectorAll('.wb-detail-list')
+    const calls = wrapper.element.querySelector('.wb-step-calls')
+    expect(calls).not.toBeNull()
+    expect(lists[lists.length - 1].compareDocumentPosition(calls as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+    wrapper.unmount()
+  })
+
+  it('没有调用记录的步（人工、规则、自带 Key 直连）不出这一块', () => {
+    // 没有装 pinia：那一块要是被挂出来了，取 store 时就会直接报错
+    const llm = mountDetail({ source: 'llm', sourceMeta: { model: 'stub-model' } })
+    expect(llm.find('[data-testid="wb-call-records"]').exists()).toBe(false)
+    llm.unmount()
+
+    const manual = mountDetail({})
+    expect(manual.find('[data-testid="wb-call-records"]').exists()).toBe(false)
+    manual.unmount()
+  })
 })

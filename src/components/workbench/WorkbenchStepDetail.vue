@@ -60,6 +60,12 @@
     <p v-else-if="row.source === null" class="wb-step-muted">
       这一行写在补留档之前，没有记录来源
     </p>
+    <!-- 走托管通道的，把每一次对厂商的尝试按行号列出来 -->
+    <WorkbenchCallRecords
+      v-if="callRecordIds(row).length > 0"
+      class="wb-step-calls"
+      :ids="callRecordIds(row)"
+    />
 
     <p v-if="row.errorCode" class="wb-step-error">
       <span class="wb-step-code">{{ row.errorCode }}</span>
@@ -70,8 +76,10 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import WorkbenchCallRecords from '@/components/workbench/WorkbenchCallRecords.vue'
 import type { GymStepLogItem } from '@/services/api/gymWorkbench'
 import {
+  callRecordIds,
   explainErrorCode,
   observationLines,
   sourceDetailLines,
@@ -81,8 +89,10 @@ import {
 /**
  * 一步的只读详情：结果、这一步之后的观测、动作、来源（模型、提示词版本、是否收窄）。
  *
- * 只负责显示一行审计留档，不拉数据、不管选中状态。两个地方用它：
- * 评测台回看时停靠在视口旁边（带「收起」），批量评测结果里展开在某一行下面。
+ * 只负责显示一行审计留档、不管选中状态；唯一自己拉数据的地方是
+ * WorkbenchCallRecords（走托管通道的行按行号列出每次对厂商的尝试）。
+ * 两个地方用它：评测台回看时停靠在视口旁边（带「收起」），
+ * 批量评测结果里展开在某一行下面。
  */
 const props = defineProps<{
   row: GymStepLogItem
@@ -221,6 +231,10 @@ const formatForce = (value: number): string =>
   font-variant-numeric: tabular-nums;
   color: var(--text-1);
   overflow-wrap: anywhere;
+}
+
+.wb-step-calls {
+  margin-top: 6px;
 }
 
 .wb-step-error {
