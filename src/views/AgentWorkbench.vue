@@ -201,6 +201,12 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background-color: var(--bg-panel-raised);
+  /*
+   * 画布一旦有了像素宽度（建会话之后），它的固有宽度就成了中间栏的最小宽度：
+   * 这时把窗口变窄，中间栏不会跟着收，右栏被顶出屏幕。
+   * 让这一块不参与外层的宽度计算，宽度只由布局决定，画布跟着容器走。
+   */
+  contain: inline-size;
 }
 
 .center-execute {
@@ -291,8 +297,9 @@ onUnmounted(() => {
     width: 280px;
   }
 
+  /* 审计表格有 5 列数字：右栏比左栏多留一点 */
   .pane-right {
-    width: 300px;
+    width: 324px;
   }
 
   .center-viewport {
