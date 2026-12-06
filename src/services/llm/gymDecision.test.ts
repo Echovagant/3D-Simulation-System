@@ -10,6 +10,7 @@ import {
   KNOWLEDGE_REFERENCE_MAX_ITEMS,
   parseForceProposal,
   proposeForceAction,
+  gymDecisionPromptVersion,
   type GymDecisionSnapshot,
   type GymKnowledgeReference,
 } from './gymDecision'
@@ -313,5 +314,27 @@ describe('parseForceProposal（直接测闸门）', () => {
     const result = parseForceProposal('{"forceX": 1, "forceZ": 0}', 30)
     expect(result.ok).toBe(true)
     if (result.ok) expect(result.raw.length).toBeLessThanOrEqual(200)
+  })
+})
+
+describe('提示词版本（gymDecisionPromptVersion）', () => {
+  it('是提示词正文的内容哈希：带不带参考资料是两版，同一版反复取结果不变', async () => {
+    const plain = await gymDecisionPromptVersion(false)
+    const withReferences = await gymDecisionPromptVersion(true)
+
+    // SHA-256 取前 12 位；没有 Web Crypto 的环境退到带算法名的 FNV-1a
+    expect(plain).toMatch(/^force-decision@([0-9a-f]{12}|fnv1a-[0-9a-f]{8})$/)
+    expect(withReferences).not.toBe(plain)
+    expect(await gymDecisionPromptVersion(false)).toBe(plain)
+    // 后端移植的是同一份提示词（见 backend/app/services/gym_llm_policy.py）：
+    // 这里的版本号必须与后端的 PROMPT_VERSION 一致，两边才对得上
+    if (!plain.includes('fnv1a')) expect(plain).toBe('force-decision@789cd30f21f2')
+  })
+
+  it('提议结果带上这次用的提示词版本', async () => {
+    const result = await proposeForceAction(snapshot, { invoke: invokeOk('{"forceX": 5, "forceZ": 0}') })
+
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.promptVersion).toBe(await gymDecisionPromptVersion(false))
   })
 })

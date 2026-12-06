@@ -54,6 +54,8 @@ describe('createLlmPolicyState / shouldDecideWithLlm / llmCallBudget', () => {
     expect(createLlmPolicyState()).toEqual({
       lastAction: null,
       lastDecisionStep: -1,
+      lastProvider: null,
+      lastModel: null,
       llmCalls: 0,
       promptTokens: 0,
       completionTokens: 0,
@@ -198,5 +200,74 @@ describe('decideLlmForce', () => {
 
     expect(result.fallback).toBe(true)
     expect(result.state.consecutiveFailures).toBe(1)
+  })
+})
+
+describe('decideLlmForce · 写进审计行的留档', () => {
+  const fail = () => vi.fn(async () => ({ ok: false, content: '', error: '模型返回空内容' }))
+  const named = { provider: 'minimax', model: 'stub-model' }
+
+  it('问模型的那一步带模型、是否收窄与收窄前的力、用量、原话、提示词版本', async () => {
+    // 力上限 10 → 安全线 8；提议 (20, 0) 会被等比缩回
+    const invoke = invokeOk('{"forceX": 20, "forceZ": 0}', {
+      promptTokens: 31,
+      completionTokens: 7,
+    })
+    const result = await decideLlmForce(
+      makeInput({ config: makeConfig({ invoke, ...named }) }),
+    )
+
+    expect(result).toMatchObject({
+      usedLlm: true,
+      provider: 'minimax',
+      model: 'stub-model',
+      clamped: true,
+      original: { forceX: 20, forceZ: 0 },
+      promptTokens: 31,
+      completionTokens: 7,
+      raw: '{"forceX": 20, "forceZ": 0}',
+      promptVersion: expect.stringMatching(/^force-decision@/),
+    })
+    expect(result.state).toMatchObject({ lastProvider: 'minimax', lastModel: 'stub-model' })
+  })
+
+  it('没要模型名就不编：留档里没有 provider / model', async () => {
+    const result = await decideLlmForce(makeInput())
+
+    expect(result.usedLlm).toBe(true)
+    expect(result).not.toHaveProperty('provider')
+    expect(result).not.toHaveProperty('model')
+  })
+
+  it('沿用上一次决策的力：写得出那一次的模型，不带这一步没有的用量与原话', async () => {
+    const first = await decideLlmForce(makeInput({ config: makeConfig({ ...named }) }))
+    const reused = await decideLlmForce(
+      makeInput({ step: 1, state: first.state, config: makeConfig({ ...named }) }),
+    )
+
+    expect(reused).toMatchObject({
+      usedLlm: false,
+      fallback: false,
+      provider: 'minimax',
+      model: 'stub-model',
+    })
+    expect(reused).not.toHaveProperty('clamped')
+    expect(reused).not.toHaveProperty('raw')
+  })
+
+  it('模型失败后沿用它的力，仍写那一次的模型；换规则顶上则没有模型可写', async () => {
+    const first = await decideLlmForce(makeInput({ config: makeConfig({ ...named }) }))
+    const kept = await decideLlmForce(
+      makeInput({ step: 1, state: first.state, config: makeConfig({ invoke: fail(), decisionInterval: 1, ...named }) }),
+    )
+    expect(kept.fallback).toBe(true)
+    expect(kept).toMatchObject({ provider: 'minimax', model: 'stub-model' })
+    expect(kept).not.toHaveProperty('raw')
+
+    // 还没有模型出的力可沿用：规则顶上，不写模型
+    const rule = await decideLlmForce(makeInput({ config: makeConfig({ invoke: fail(), ...named }) }))
+    expect(rule.fallback).toBe(true)
+    expect(rule).not.toHaveProperty('provider')
+    expect(rule).not.toHaveProperty('model')
   })
 })

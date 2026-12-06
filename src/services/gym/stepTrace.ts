@@ -1,0 +1,167 @@
+/**
+ * 审计行的留档怎么读：来源的叫法、某一步的场地、轨迹点、一次提议怎么变成来源。
+ *
+ * 纯函数，不碰界面与网络——回放、表格、步详情都从这里取同一套口径。
+ * 旧行（补留档之前写的）没有来源也没有快照：一律如实说「未记录」，
+ * 不拿最新观测或猜测去填。
+ */
+import type {
+  GymObservation,
+  GymStepLogItem,
+  GymStepLogSource,
+  GymStepSource,
+} from '@/services/api/gymWorkbench'
+
+/** 一次 LLM 提议的留档里，写进审计行用得到的部分 */
+export interface ProposalProvenance {
+  action: { forceX: number; forceZ: number }
+  source: { provider?: string; model?: string }
+  raw: string
+  clamped: boolean
+  original: { forceX: number; forceZ: number } | null
+  references: Array<{ id: number; title: string }>
+  usage?: { promptTokens?: number; completionTokens?: number }
+  promptVersion?: string
+}
+
+/** 轨迹线上的一个点（地面上方一点，避免和地面网格叠在一起） */
+export interface TrailPoint {
+  x: number
+  y: number
+  z: number
+}
+
+const SOURCE_LABELS: Record<GymStepLogSource, string> = {
+  manual: '人工',
+  llm: 'LLM',
+  rule: '规则',
+  client: '外部',
+}
+
+/** 来源的叫法；旧行没有来源 */
+export const sourceLabel = (source: GymStepLogSource | null): string =>
+  source ? SOURCE_LABELS[source] : '未记录'
+
+/** 某一步当时的场地：有快照就是那一步之后的观测，旧行返回 null */
+export const observationOfStep = (row: Pick<GymStepLogItem, 'snapshot'>): GymObservation | null =>
+  row.snapshot
+
+/** 定点小数，不补零：1.5 而不是 1.50 */
+const fixed = (value: number, digits: number): string => Number(value.toFixed(digits)).toString()
+
+const round1 = (value: number): string => fixed(value, 1)
+
+const compactId = (value: string): string => (value.length > 10 ? `${value.slice(0, 8)}…` : value)
+
+/** 步详情里「来源」一栏的几行说明；没有的行不出 */
+export const sourceDetailLines = (
+  row: Pick<GymStepLogItem, 'source' | 'sourceMeta'>,
+): Array<{ label: string; value: string }> => {
+  const meta = row.sourceMeta
+  if (!meta) return []
+  const lines: Array<{ label: string; value: string }> = []
+  if (meta.model) {
+    lines.push({ label: '模型', value: meta.providerId ? `${meta.providerId} / ${meta.model}` : meta.model })
+  }
+  if (meta.promptVersion) lines.push({ label: '提示词', value: meta.promptVersion })
+  if (meta.fallback) lines.push({ label: '这一步', value: '没听模型的：按规则算的力' })
+  else if (meta.reused) lines.push({ label: '这一步', value: '沿用上一次决策的力，没有重新问模型' })
+  if (meta.clamped) {
+    const from = meta.clampedFrom
+      ? `，原来想给 (${round1(meta.clampedFrom.x)}, ${round1(meta.clampedFrom.z)}) N`
+      : ''
+    lines.push({ label: '收窄', value: `超出安全线，已等比缩回${from}` })
+  }
+  if (meta.promptTokens !== undefined || meta.completionTokens !== undefined) {
+    lines.push({
+      label: '用量',
+      value: `输入 ${meta.promptTokens ?? 0} · 输出 ${meta.completionTokens ?? 0} token`,
+    })
+  }
+  if (meta.policyId || meta.jobId) {
+    lines.push({
+      label: '评测',
+      value: [meta.policyId, meta.jobId ? `任务 ${compactId(meta.jobId)}` : ''].filter(Boolean).join(' · '),
+    })
+  }
+  if (meta.references && meta.references.length > 0) {
+    lines.push({ label: '资料', value: `注入 ${meta.references.length} 条（id ${meta.references.join('、')}）` })
+  }
+  if (meta.raw) lines.push({ label: '模型原话', value: meta.raw })
+  return lines
+}
+
+/** 步详情里「观测」一栏：这个智能体在这一步之后的位置、速度与距离 */
+export const observationLines = (row: GymStepLogItem): Array<{ label: string; value: string }> => {
+  const observation = observationOfStep(row)
+  if (!observation) return []
+  const agentView = observation.agents?.find((item) => item.uuid === row.agentUuid)
+  const body = agentView ?? observation.agent
+  if (!body) return []
+  // 位置留到毫米：一步只挪几毫米的时候，一位小数会全显示成 0
+  const vec = (v: { x: number; y: number; z: number }, digits: number): string =>
+    `(${fixed(v.x, digits)}, ${fixed(v.y, digits)}, ${fixed(v.z, digits)})`
+  return [
+    { label: '位置', value: `${vec(body.position, 3)} m` },
+    { label: '速度', value: `${vec(body.velocity, 2)} m/s` },
+    // 单智能体的兼容视图里没有逐智能体距离，退到整局的
+    { label: '距目标', value: `${fixed(agentView ? agentView.distance : observation.distance, 2)} m` },
+  ]
+}
+
+/**
+ * 轨迹线：一个受控物体从开局走到某一步（含）的位置序列。
+ * 没有快照的行跳过；到这一步都没有快照就是空数组——画不出就不画。
+ */
+export const trailPoints = (
+  rows: Pick<GymStepLogItem, 'id' | 'agentUuid' | 'snapshot'>[],
+  agentUuid: string | null,
+  upToId: number | null = null,
+): TrailPoint[] => {
+  if (!agentUuid) return []
+  const points: TrailPoint[] = []
+  for (const row of rows) {
+    if (upToId !== null && row.id > upToId) break
+    const observation = row.snapshot
+    if (!observation) continue
+    const agent =
+      observation.agents?.find((item) => item.uuid === agentUuid) ??
+      observation.objects.find((item) => item.uuid === agentUuid)
+    if (agent) points.push({ x: agent.position.x, y: 0.04, z: agent.position.z })
+  }
+  return points
+}
+
+/** 被拒原因的白话说明：错误码是后端的，这里翻成「为什么、怎么办」 */
+const ERROR_EXPLANATIONS: Record<string, string> = {
+  gym_force_out_of_range:
+    '力超过了这个智能体的力上限（30 × 质量），后端没有施加。把力调到上限以内再发；带数字的原文见当次的修复指令。',
+  gym_agent_done: '这个智能体已经完成（进圈或坠落），不能再施力。重置回合后重新开始。',
+  gym_step_failed: '物理推进时出错，这一步没有生效。',
+  gym_agent_invalid_mass: '智能体的质量不是正数，算不出力上限。',
+}
+
+export const explainErrorCode = (code: string | null): string =>
+  code ? (ERROR_EXPLANATIONS[code] ?? '后端拒绝了这一步。') : ''
+
+/** 一次 LLM 提议送进执行面时写进审计行的来源 */
+export const provenanceOfProposal = (proposal: ProposalProvenance): GymStepSource => {
+  const promptTokens = proposal.usage?.promptTokens
+  const completionTokens = proposal.usage?.completionTokens
+  return {
+    kind: 'llm',
+    ...(proposal.source.model ? { model: proposal.source.model } : {}),
+    ...(proposal.source.provider ? { providerId: proposal.source.provider } : {}),
+    ...(proposal.promptVersion ? { promptVersion: proposal.promptVersion } : {}),
+    clamped: proposal.clamped,
+    ...(proposal.original
+      ? { clampedFrom: { x: proposal.original.forceX, z: proposal.original.forceZ } }
+      : {}),
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    raw: proposal.raw,
+    ...(proposal.references.length > 0
+      ? { references: proposal.references.map((item) => item.id) }
+      : {}),
+  }
+}

@@ -114,6 +114,9 @@ const logItem = (overrides: Partial<GymStepLogItem> = {}): GymStepLogItem => ({
   terminated: false,
   truncated: false,
   latencyMs: 12,
+  source: 'manual',
+  sourceMeta: null,
+  snapshot: null,
   ...overrides,
 })
 

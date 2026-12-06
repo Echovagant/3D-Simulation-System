@@ -103,6 +103,55 @@ const REFERENCES_RULE = `
 
 5. 输入里的 references 是领域资料摘录，与当前决策相关时可以参考；如果资料与观测数据冲突，以观测数据为准。`
 
+/** 提示词版本的名字前缀：后面跟正文的内容哈希 */
+const PROMPT_VERSION_NAME = 'force-decision'
+
+/** FNV-1a 32 位：没有 Web Crypto 的环境用它兜底（只求「改了就变」，不求抗碰撞） */
+const fnv1a = (text: string): string => {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+/** SHA-256 取前 12 位十六进制；环境里没有 subtle（非安全上下文）或算不了时返回 null */
+const sha256Prefix = async (text: string): Promise<string | null> => {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle) return null
+    const digest = await subtle.digest('SHA-256', new TextEncoder().encode(text))
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 12)
+  } catch {
+    return null
+  }
+}
+
+const promptVersionCache = new Map<string, Promise<string>>()
+
+/**
+ * 这次决策用的提示词版本：系统提示词正文的内容哈希，改了提示词它自己就变，
+ * 不靠人记得去改版本号。带不带参考资料是两版提示词（带时追加一条规则），各算各的。
+ * 结果缓存；没有 SHA-256 的环境退到 FNV-1a，并用算法名区分，两种哈希不会撞成同一个版本号。
+ */
+export const gymDecisionPromptVersion = (withReferences: boolean): Promise<string> => {
+  const text = withReferences
+    ? `${FORCE_DECISION_SYSTEM_PROMPT}${REFERENCES_RULE}`
+    : FORCE_DECISION_SYSTEM_PROMPT
+  let pending = promptVersionCache.get(text)
+  if (!pending) {
+    pending = sha256Prefix(text).then((sha) =>
+      sha ? `${PROMPT_VERSION_NAME}@${sha}` : `${PROMPT_VERSION_NAME}@fnv1a-${fnv1a(text)}`,
+    )
+    promptVersionCache.set(text, pending)
+  }
+  return pending
+}
+
 /** 截断长文本，超出时补省略号（不把整篇资料塞进提示词） */
 const clipText = (value: string, maxChars: number): string =>
   value.length > maxChars ? `${value.slice(0, maxChars)}…` : value
@@ -201,6 +250,8 @@ export type ForceProposalResult =
       usage?: { promptTokens?: number; completionTokens?: number }
       /** 这次提议从发出到解析完的耗时（毫秒） */
       latencyMs?: number
+      /** 这次用的提示词版本（正文的内容哈希），写进审计行用 */
+      promptVersion?: string
     }
   | { ok: false; error: string; raw: string }
 
@@ -346,10 +397,11 @@ export const proposeForceAction = async (
   const parsed = parseForceProposal(result.content, snapshot.forceLimit, source)
   if (!parsed.ok) return parsed
 
-  // usage / 耗时不属于解析层的职责，由这一层在 ok 结果上原样附回
+  // usage / 耗时 / 提示词版本不属于解析层的职责，由这一层在 ok 结果上原样附回
   return {
     ...parsed,
     ...(result.usage ? { usage: result.usage } : {}),
     latencyMs: Date.now() - startedAt,
+    promptVersion: await gymDecisionPromptVersion((options.references ?? []).length > 0),
   }
 }

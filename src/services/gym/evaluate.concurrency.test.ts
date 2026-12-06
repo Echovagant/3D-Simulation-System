@@ -254,4 +254,85 @@ describe('evaluateTaskSuite —— LLM 策略', () => {
     expect(result.fallbackRate).toBe(1)
     expect(deleteGymSession).toHaveBeenCalledWith('owner-1', 'sess-1')
   })
+
+  it('每一步的来源随动作送出去：问模型的带模型、收窄、用量、原话；沿用的写得出是哪个模型的力', async () => {
+    vi.mocked(createGymSession).mockResolvedValue(makeCreated('sess-1'))
+    vi.mocked(stepGymSession).mockResolvedValue(makeStep())
+    // 40 N 超过安全线（力上限 10 × 0.8 = 8），实际发出去的是收窄之后的力
+    const invoke = vi.fn(async () => ({
+      ok: true,
+      content: '{"forceX": 40, "forceZ": 0}',
+      usage: { promptTokens: 31, completionTokens: 7 },
+    }))
+
+    await evaluateTaskSuite({
+      suite: makeSuite([makeTask({ id: 't1', maxSteps: 6 })]),
+      policies: ['llm'],
+      ownerToken: 'owner-1',
+      llm: { decisionInterval: 5, invoke, provider: 'minimax', model: 'stub-model' },
+    })
+
+    const calls = vi.mocked(stepGymSession).mock.calls
+    const promptVersion = expect.stringMatching(/^force-decision@/)
+    expect(calls[0][3]).toStrictEqual({
+      kind: 'llm',
+      policyId: 'llm',
+      promptVersion,
+      usedLlm: true,
+      fallback: false,
+      reused: false,
+      providerId: 'minimax',
+      model: 'stub-model',
+      clamped: true,
+      clampedFrom: { x: 40, z: 0 },
+      promptTokens: 31,
+      completionTokens: 7,
+      raw: '{"forceX": 40, "forceZ": 0}',
+    })
+    // 发出去的是收窄之后的 8 N，不是模型说的 40 N
+    expect(calls[0][2]).toStrictEqual({ forceX: 8, forceZ: 0 })
+    // 第 1–4 步沿用第 0 步的力：没有这一步的用量与原话，但写得出是哪个模型出的
+    const reused = {
+      kind: 'llm',
+      policyId: 'llm',
+      promptVersion,
+      usedLlm: false,
+      fallback: false,
+      reused: true,
+      providerId: 'minimax',
+      model: 'stub-model',
+    }
+    expect(calls.slice(1, 5).map((call) => call[3])).toStrictEqual([
+      reused,
+      reused,
+      reused,
+      reused,
+    ])
+    // 第 5 步又问了一次模型
+    expect(calls[5][3]).toMatchObject({ usedLlm: true, promptTokens: 31 })
+  })
+
+  it('被规则顶上的那一步如实标 fallback，不拿请求里点名的模型充数', async () => {
+    vi.mocked(createGymSession).mockResolvedValue(makeCreated('sess-1'))
+    vi.mocked(stepGymSession).mockResolvedValue(makeStep())
+    const invoke = vi.fn(async () => ({ ok: false, content: '', error: '模型返回空内容' }))
+
+    await evaluateTaskSuite({
+      suite: makeSuite([makeTask({ id: 't1', maxSteps: 2 })]),
+      policies: ['llm'],
+      ownerToken: 'owner-1',
+      llm: { decisionInterval: 1, invoke, provider: 'minimax', model: 'stub-model' },
+    })
+
+    for (const call of vi.mocked(stepGymSession).mock.calls) {
+      expect(call[3]).toStrictEqual({
+        kind: 'llm',
+        policyId: 'llm',
+        promptVersion: expect.stringMatching(/^force-decision@/),
+        usedLlm: false,
+        fallback: true,
+        reused: false,
+      })
+    }
+  })
 })

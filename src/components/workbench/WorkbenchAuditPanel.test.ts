@@ -32,6 +32,10 @@ const row = (id: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogIte
   terminated: false,
   truncated: false,
   latencyMs: 12,
+  // 夹具默认是补留档之前写的旧行：没有来源，也没有快照
+  source: null,
+  sourceMeta: null,
+  snapshot: null,
   ...overrides,
 })
 

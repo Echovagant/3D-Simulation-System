@@ -54,6 +54,9 @@ export interface LlmPolicyState {
   lastAction: GymForceAction | null
   /** 最近一次决策发生在第几步（-1 = 还没决策过） */
   lastDecisionStep: number
+  /** 最近一次成功决策是哪家服务商、哪个模型出的：沿用它的力时，审计行写得出「这个力是谁定的」 */
+  lastProvider: string | null
+  lastModel: string | null
   llmCalls: number
   promptTokens: number
   completionTokens: number
@@ -72,11 +75,29 @@ export interface LlmForceDecision {
   /** 这一步是否回落到了 proportional */
   fallback: boolean
   state: LlmPolicyState
+  /**
+   * 下面这些是写进审计行用的留档。provider / model 只在这一步的力出自模型时才有
+   * （问模型的那一步，或沿用它的力的一步）；其余几项只在 usedLlm 为真时有值。
+   */
+  provider?: string
+  model?: string
+  /** 合力超出安全线，被解析层等比缩回 */
+  clamped?: boolean
+  /** 收窄之前的力（clamped 为真时才有） */
+  original?: GymForceAction
+  promptTokens?: number
+  completionTokens?: number
+  /** 模型原话（截断），排障用 */
+  raw?: string
+  /** 这次用的提示词版本（正文的内容哈希） */
+  promptVersion?: string
 }
 
 export const createLlmPolicyState = (): LlmPolicyState => ({
   lastAction: null,
   lastDecisionStep: -1,
+  lastProvider: null,
+  lastModel: null,
   llmCalls: 0,
   promptTokens: 0,
   completionTokens: 0,
@@ -179,7 +200,15 @@ export const decideLlmForce = async (input: {
   // 非决策步：复用上一次成功决策的力；还没有动作可复用时用 proportional 顶上
   if (!shouldDecideWithLlm(step, interval, state)) {
     if (state.lastAction) {
-      return { action: state.lastAction, usedLlm: false, fallback: false, state }
+      return {
+        action: state.lastAction,
+        usedLlm: false,
+        fallback: false,
+        state,
+        // 沿用的是上一次模型出的力：写得出是哪个模型出的
+        ...(state.lastProvider ? { provider: state.lastProvider } : {}),
+        ...(state.lastModel ? { model: state.lastModel } : {}),
+      }
     }
     return {
       action: fallbackForce(observation, forceLimit),
@@ -236,8 +265,10 @@ export const decideLlmForce = async (input: {
         }),
       }
     }
+    // 沿用的是上一次模型出的力，就写那一次的模型；换规则顶上则没有模型可写
+    const lastAction = state.lastAction
     return {
-      action: state.lastAction ?? fallbackForce(observation, forceLimit),
+      action: lastAction ?? fallbackForce(observation, forceLimit),
       usedLlm: false,
       fallback: true,
       state: {
@@ -247,10 +278,14 @@ export const decideLlmForce = async (input: {
         fallbackSteps: state.fallbackSteps + 1,
         llmCalls: state.llmCalls + callIncrement,
       },
+      ...(lastAction && state.lastProvider ? { provider: state.lastProvider } : {}),
+      ...(lastAction && state.lastModel ? { model: state.lastModel } : {}),
     }
   }
 
   const usage = proposal.usage
+  const provider = proposal.source.provider
+  const model = proposal.source.model
   return {
     action: proposal.action,
     usedLlm: true,
@@ -259,11 +294,23 @@ export const decideLlmForce = async (input: {
       ...state,
       lastAction: proposal.action,
       lastDecisionStep: step,
+      lastProvider: provider ?? null,
+      lastModel: model ?? null,
       llmCalls: state.llmCalls + 1,
       promptTokens: state.promptTokens + (usage?.promptTokens ?? 0),
       completionTokens: state.completionTokens + (usage?.completionTokens ?? 0),
       clampedActions: state.clampedActions + (proposal.clamped ? 1 : 0),
       consecutiveFailures: 0,
     },
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    clamped: proposal.clamped,
+    ...(proposal.original ? { original: proposal.original } : {}),
+    ...(usage?.promptTokens !== undefined ? { promptTokens: usage.promptTokens } : {}),
+    ...(usage?.completionTokens !== undefined
+      ? { completionTokens: usage.completionTokens }
+      : {}),
+    raw: proposal.raw,
+    ...(proposal.promptVersion ? { promptVersion: proposal.promptVersion } : {}),
   }
 }

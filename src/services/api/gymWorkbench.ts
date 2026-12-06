@@ -51,6 +51,40 @@ export interface GymBatchAction {
   forceZ: number
 }
 
+/** 动作来源的类别：人工输入 / LLM / 规则策略（外部程序由后端记，不在这里自报） */
+export type GymStepSourceKind = 'manual' | 'llm' | 'rule'
+
+/**
+ * 动作来源：这一步的力是谁定的。随 step 请求带上，写进审计行，只做留档。
+ * 明细字段有就带：LLM 写模型、服务商、提示词版本、是否被收窄、用量与原话；
+ * 评测写策略 id 与任务号。
+ */
+export interface GymStepSource {
+  kind: GymStepSourceKind
+  model?: string
+  providerId?: string
+  /** 提示词版本：正文的内容哈希，改了提示词它就变 */
+  promptVersion?: string
+  /** 合力超出安全线，被解析层等比缩回 */
+  clamped?: boolean
+  /** 收窄之前的力（clamped 为真时才有） */
+  clampedFrom?: { x: number; z: number }
+  /** 这一步没听模型的：LLM 失败或降级后按规则算 */
+  fallback?: boolean
+  /** 这一步没重新问模型，沿用上一次决策的力 */
+  reused?: boolean
+  /** 这一步的力是不是模型本次出的（评测的 LLM 策略每 N 步才问一次） */
+  usedLlm?: boolean
+  promptTokens?: number
+  completionTokens?: number
+  /** 模型原话（截断），排障用 */
+  raw?: string
+  policyId?: string
+  jobId?: string
+  /** 这次决策注入的资料条目 id */
+  references?: number[]
+}
+
 /** 多智能体会话里的一个受控物体：uuid + 它自己的目标点 */
 export interface GymAgentSpec {
   uuid: string
@@ -154,6 +188,9 @@ export interface GymSessionSummary {
   truncated: boolean
 }
 
+/** 审计行上的来源类别：比请求多一类 client（没带来源的调用），旧行为 null */
+export type GymStepLogSource = GymStepSourceKind | 'client'
+
 /** 一步动作的审计留档 */
 export interface GymStepLogItem {
   id: number
@@ -174,6 +211,12 @@ export interface GymStepLogItem {
   terminated: boolean
   truncated: boolean
   latencyMs: number
+  /** 动作来源；补留档之前写的旧行为 null */
+  source: GymStepLogSource | null
+  /** 来源明细（去掉 kind），旧行为 null */
+  sourceMeta: Omit<GymStepSource, 'kind'> | null
+  /** 这一步之后的全场观测，形状与 step 响应里的 observation 相同；旧行为 null */
+  snapshot: GymObservation | null
 }
 
 /** 审计日志的查询参数（归属过滤由 X-Owner-Token + 会话路径承担） */
@@ -235,23 +278,25 @@ export const stepGymSession = (
   ownerToken: string,
   sessionId: string,
   action: GymStepAction,
+  source?: GymStepSource,
 ): Promise<GymStepResponse> =>
   apiRequest<GymStepResponse>(`${sessionPath(sessionId)}/step`, {
     method: 'POST',
     headers: ownerHeaders(ownerToken),
-    body: JSON.stringify({ forceX: action.forceX, forceZ: action.forceZ }),
+    body: JSON.stringify({ forceX: action.forceX, forceZ: action.forceZ, ...(source ? { source } : {}) }),
   })
 
-/** 多智能体批量推进：同一物理步内先施加全部冲量再推进 */
+/** 多智能体批量推进：同一物理步内先施加全部冲量再推进；一批动作共用同一个来源 */
 export const stepGymSessionBatch = (
   ownerToken: string,
   sessionId: string,
   actions: GymBatchAction[],
+  source?: GymStepSource,
 ): Promise<GymStepResponse> =>
   apiRequest<GymStepResponse>(`${sessionPath(sessionId)}/step`, {
     method: 'POST',
     headers: ownerHeaders(ownerToken),
-    body: JSON.stringify({ actions }),
+    body: JSON.stringify({ actions, ...(source ? { source } : {}) }),
   })
 
 /** 取一个会话的动作审计日志（按 ts 升序，最新的在最后） */

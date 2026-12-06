@@ -19,6 +19,7 @@ import {
   deleteGymSession,
   stepGymSession,
   type GymObservation,
+  type GymStepSource,
 } from '@/services/api/gymWorkbench'
 import { ApiError, isApiUnavailable } from '@/services/api/client'
 import type {
@@ -37,6 +38,7 @@ import {
   type LlmPolicyConfig,
   type LlmPolicyState,
 } from './llmPolicy'
+import { gymDecisionPromptVersion } from '@/services/llm/gymDecision'
 import type { EvaluationInvokeFn } from '@/stores/llmStore'
 
 /** 策略对比里的一行指标：数值 + 相对基准策略的差值（Δ = 当前 - 基准） */
@@ -297,6 +299,8 @@ const runSingle = async (
       }
 
       let action: GymEvalForce
+      // 每一步的来源写进审计行：规则策略写策略 id，LLM 策略如实标这一步是不是模型出的力
+      let stepSource: GymStepSource
       if (policyId === 'llm' && llmConfig && policyState) {
         const decision = await decideLlmForce({
           observation,
@@ -316,6 +320,34 @@ const runSingle = async (
         })
         policyState = decision.state
         action = decision.action
+        // 与后端评测 worker 同一口径：问模型的那一步才带收窄、用量与原话；
+        // 被规则顶上的那一步没有模型可写，不拿请求里点名的模型充数
+        const asked = decision.usedLlm
+        stepSource = {
+          kind: 'llm',
+          policyId: 'llm',
+          promptVersion: decision.promptVersion ?? (await gymDecisionPromptVersion(false)),
+          usedLlm: asked,
+          fallback: decision.fallback,
+          reused: !asked && !decision.fallback,
+          ...(decision.provider ? { providerId: decision.provider } : {}),
+          ...(decision.model ? { model: decision.model } : {}),
+          ...(asked
+            ? {
+                clamped: decision.clamped ?? false,
+                ...(decision.original
+                  ? { clampedFrom: { x: decision.original.forceX, z: decision.original.forceZ } }
+                  : {}),
+                ...(decision.promptTokens !== undefined
+                  ? { promptTokens: decision.promptTokens }
+                  : {}),
+                ...(decision.completionTokens !== undefined
+                  ? { completionTokens: decision.completionTokens }
+                  : {}),
+                raw: decision.raw ?? '',
+              }
+            : {}),
+        }
         // 决策期间被取消：不再把这一步送出去，直接清理
         if (options.signal?.aborted) {
           canceled = true
@@ -328,9 +360,10 @@ const runSingle = async (
           observation,
           forceLimit: created.forceLimit,
         })
+        stepSource = { kind: 'rule', policyId }
       }
 
-      const stepped = await stepGymSession(ownerToken, sessionId, action)
+      const stepped = await stepGymSession(ownerToken, sessionId, action, stepSource)
       steps += 1
       totalReward += stepped.reward
       lastStep = {
