@@ -137,6 +137,47 @@ def test_unknown_source_kind_is_rejected_at_the_boundary(gym: TestClient):
     assert _logs(gym, session_id) == []
 
 
+def test_call_record_ids_are_written_verbatim(gym: TestClient):
+    """走托管通道的来源带调用记录行号：原样落库、原样读回。"""
+    session_id = _create(gym)
+
+    _step(
+        gym,
+        session_id,
+        {
+            "forceX": 3.0,
+            "forceZ": 0.0,
+            "source": {"kind": "llm", "model": "stub-model", "callAuditIds": [12, 13]},
+        },
+    )
+
+    (row,) = _logs(gym, session_id)
+    assert row["sourceMeta"] == {"model": "stub-model", "callAuditIds": [12, 13]}
+
+
+@pytest.mark.parametrize(
+    "call_audit_ids",
+    [[0], [-1], [1.5], [None], list(range(1, 18)), "abc", "12"],
+)
+def test_call_record_ids_must_be_1_to_16_row_numbers(gym: TestClient, call_audit_ids: object):
+    """行号是正整数，一步最多对应 16 次尝试；不是这个形状的在边界就拒，物理不推进。"""
+    session_id = _create(gym)
+
+    response = _step(
+        gym,
+        session_id,
+        {
+            "forceX": 3.0,
+            "forceZ": 0.0,
+            "source": {"kind": "llm", "callAuditIds": call_audit_ids},
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert _logs(gym, session_id) == []
+
+
 def test_snapshot_is_the_world_right_after_the_step(gym: TestClient):
     """快照与这一步响应里的观测是同一个场地，数值取 4 位小数。"""
     session_id = _create(gym)

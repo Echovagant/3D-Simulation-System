@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -90,3 +91,19 @@ def recent_calls(
         .limit(limit)
     )
     return list(session.scalars(stmt).all())
+
+
+def calls_by_ids(session: Session, owner_token: str, ids: Sequence[int]) -> list[LlmCallAudit]:
+    """按行号取这个 owner 自己的调用记录，按传入的先后。
+
+    不是这个 owner 的行号与不存在的行号同样查不到——越权不能靠猜行号。
+    """
+    wanted = list(dict.fromkeys(ids))
+    if not wanted:
+        return []
+    stmt = select(LlmCallAudit).where(
+        LlmCallAudit.owner_token == owner_token,
+        LlmCallAudit.id.in_(wanted),
+    )
+    by_id = {row.id: row for row in session.scalars(stmt).all()}
+    return [by_id[wanted_id] for wanted_id in wanted if wanted_id in by_id]

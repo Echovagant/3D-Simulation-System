@@ -6,13 +6,14 @@
 
 import asyncio
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.db import SessionLocal
 from app.services import gym_evaluation_service as svc
-from app.services import gym_llm_policy, gym_service, key_vault
+from app.services import gym_llm_policy, gym_service, key_vault, llm_proxy
 from app.workers import gym_evaluation as worker
 from app.workers.gym_evaluation import run_gym_evaluation
 
@@ -608,6 +609,85 @@ def test_worker_cites_no_model_on_rule_fallback_steps(
     assert row["sourceMeta"]["providerId"] == "minimax"
     assert row["sourceMeta"]["model"] == "stub-model"
     assert row["sourceMeta"]["usedLlm"] is True
+
+
+def test_worker_ties_each_llm_step_to_its_call_records(
+    client: TestClient, fake_queue: FakePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """worker → 托管代理 → 厂商一路走真的（只有厂商是假端点）：
+    问成的那一步、模型出错后沿用它上一次的力的那一步，都带着调用记录行号，凭行号查得到。"""
+    monkeypatch.setattr(settings, "llm_key_master_key", "unit-test-master-key")
+    with SessionLocal() as db:
+        key_vault.store_key(db, OWNER, "minimax", "sk-api-unit-test")
+
+    asked = 0
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        if asked == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": '{"forceX": 40, "forceZ": 0}'}}],
+                    "usage": {"prompt_tokens": 31, "completion_tokens": 7},
+                },
+            )
+        return httpx.Response(503, json={"error": {"message": "boom"}})
+
+    real_complete = llm_proxy.complete
+
+    def complete_through_fake_vendor(session, owner_token, payload, transport=None):  # noqa: ANN001, ANN202
+        return real_complete(session, owner_token, payload, httpx.MockTransport(vendor))
+
+    monkeypatch.setattr(llm_proxy, "complete", complete_through_fake_vendor)
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={
+                "id": "suite-call-records",
+                "name": "调用记录",
+                "tasks": [_task("t1", target=(5.0, 0.0), max_steps=6)],
+            },
+            policies=["llm"],
+            llm={"decisionInterval": 5, "providerId": "minimax"},
+            concurrency=1,
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    (run,) = body["runs"]
+    trail = client.get(
+        f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(trail) == 6
+    assert asked == 2
+
+    # 第 0 步问了模型并成功：模型记的是实际应答的那一家
+    (asked_id,) = trail[0]["sourceMeta"]["callAuditIds"]
+    assert trail[0]["sourceMeta"]["model"] == llm_proxy.find_provider("minimax").model
+    # 第 1–4 步沿用，没有新的调用
+    assert all("callAuditIds" not in row["sourceMeta"] for row in trail[1:5])
+    # 第 5 步又问了一次，厂商 503：沿用它上一次出的力，这一次失败的调用也留得下
+    kept = trail[5]["sourceMeta"]
+    assert (kept["usedLlm"], kept["fallback"], kept["reused"]) == (False, True, False)
+    (failed_id,) = kept["callAuditIds"]
+    assert failed_id != asked_id
+
+    records = client.get(
+        f"/api/llm/calls?ids={asked_id},{failed_id}", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert [
+        (item["id"], item["providerId"], item["ok"], item["errorCode"]) for item in records
+    ] == [
+        (asked_id, "minimax", True, None),
+        (failed_id, "minimax", False, "upstream_server_error"),
+    ]
 
 
 def test_worker_survives_and_reports_per_run_errors(client: TestClient, fake_queue: FakePool):

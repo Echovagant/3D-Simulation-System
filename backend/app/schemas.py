@@ -5,7 +5,7 @@
 """
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
@@ -139,6 +139,26 @@ class LlmCompletionResponse(ApiModel):
     # `length` = 输出预算被用光（正文被截断），其余 = 模型真没给正文。
     # 前端据此给出可执行的提示，而不是笼统的「无法解析」。
     finish_reason: str | None = None
+    # 这次请求写下的调用记录行号，按尝试的先后（故障转移里失败的尝试也在内）
+    audit_ids: list[int] = Field(default_factory=list)
+
+
+class LlmCallRecord(ApiModel):
+    """一条托管调用记录：一次对厂商的尝试。
+
+    只有「发生了什么」——哪家、哪个模型、成败、耗时、用量、错误分类；
+    不含密钥、请求正文或厂商返回的原文。
+    """
+
+    id: int
+    ts: datetime
+    provider_id: str
+    model: str
+    ok: bool
+    latency_ms: int
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    error_code: str | None = None
 
 
 class LlmKeyUpsertRequest(ApiModel):
@@ -563,7 +583,8 @@ class GymStepSource(ApiModel):
     客户端能自报的是 ``manual``（人工输入）/ ``llm`` / ``rule``；没带来源的调用
     由服务端记成 ``client``（外部程序）。其余字段是来源明细，有就带：
     LLM 的写模型、服务商、提示词版本、是否被收窄、token 用量与模型原话；
-    评测的写策略 id 与任务号。
+    评测的写策略 id 与任务号。走托管通道的，把 ``/api/llm/complete`` 回的调用记录
+    行号原样写进 ``callAuditIds``——事后凭它查得到这一步对应哪几次对厂商的尝试。
     """
 
     kind: Literal["manual", "llm", "rule"]
@@ -589,6 +610,8 @@ class GymStepSource(ApiModel):
     job_id: str | None = Field(default=None, max_length=64)
     # 这次决策注入的资料条目 id
     references: list[int] | None = Field(default=None, max_length=16)
+    # 托管调用记录的行号（llm_call_audit.id），按尝试的先后；自带 Key 直连时没有
+    call_audit_ids: list[Annotated[int, Field(ge=1)]] | None = Field(default=None, max_length=16)
 
 
 class GymStepRequest(ApiModel):

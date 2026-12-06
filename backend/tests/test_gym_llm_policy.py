@@ -383,13 +383,13 @@ def test_snapshot_payload_carries_safe_limit_and_step():
 # --------------------------------------------------------------------------
 
 
-def _decide(step: int, state, invoke):  # noqa: ANN001, ANN202
+def _decide(step: int, state, invoke, max_steps: int = 10):  # noqa: ANN001, ANN202
     return asyncio.run(
         policy.decide_llm_force(
-            observation=_observation(step=step),
+            observation=_observation(step=step, max_steps=max_steps),
             force_limit=30.0,
             step=step,
-            max_steps=10,
+            max_steps=max_steps,
             last_step=None,
             config=policy.LlmPolicyConfig(decision_interval=5),
             state=state,
@@ -441,6 +441,91 @@ def test_failed_call_cites_the_model_only_when_keeping_its_force():
     replaced = _decide(0, policy.create_policy_state(), _failing_invoke("down"))
     assert (replaced.used_llm, replaced.fallback) == (False, True)
     assert replaced.model is None and replaced.provider_id is None and replaced.raw is None
+
+
+def test_proposal_keeps_the_call_record_ids():
+    """问过模型就带着调用记录行号：解析成功、出网层报错、模型没给正文、原话解析不了，都留得住。"""
+
+    def invoke(content: str, audit_ids: tuple[int, ...], error: str | None = None):
+        async def call(messages, max_tokens):  # noqa: ANN001, ANN202
+            return policy.LlmInvokeResult(content=content, audit_ids=audit_ids, error=error)
+
+        return call
+
+    snapshot = policy.build_decision_snapshot(_observation(), None, 30.0)
+
+    ok = asyncio.run(
+        policy.propose_force_action(snapshot, 30.0, invoke('{"forceX": 5, "forceZ": 0}', (7,)))
+    )
+    assert ok.ok and ok.audit_ids == (7,)
+
+    vendor_down = asyncio.run(
+        policy.propose_force_action(snapshot, 30.0, invoke("", (8, 9), "所有候选厂商都失败"))
+    )
+    assert not vendor_down.ok
+    # 出网层给了原因就用它的：调用方看得出是厂商没答上，不是模型答了空
+    assert vendor_down.error == "所有候选厂商都失败"
+    assert vendor_down.audit_ids == (8, 9)
+
+    empty = asyncio.run(policy.propose_force_action(snapshot, 30.0, invoke("", (10,))))
+    assert not empty.ok and empty.error == "模型返回了空内容，可稍后重试"
+    assert empty.audit_ids == (10,)
+
+    garbage = asyncio.run(policy.propose_force_action(snapshot, 30.0, invoke("not json", (11,))))
+    assert not garbage.ok and garbage.audit_ids == (11,)
+
+    # 出网口自己抛了异常：连调用记录都还没写
+    raised = asyncio.run(policy.propose_force_action(snapshot, 30.0, _failing_invoke("down")))
+    assert not raised.ok and raised.audit_ids == ()
+
+
+def test_decision_keeps_call_record_ids_whenever_the_model_was_asked():
+    """真的问过模型才带调用记录行号：问成的、失败的、问到降级的都算；
+    没问就按规则算的那几步（间隔内的回落、预算用完、降级之后的回落）不算。"""
+
+    async def vendor_down(messages, max_tokens):  # noqa: ANN001, ANN202
+        return policy.LlmInvokeResult(content="", error="所有候选厂商都失败", audit_ids=(21, 22))
+
+    # 100 步 / 间隔 5 = 20 次预算，够连着问三次
+    first = _decide(0, policy.create_policy_state(), vendor_down, max_steps=100)
+    assert (first.used_llm, first.fallback) == (False, True)
+    assert first.audit_ids == (21, 22)
+
+    # 间隔内没问模型，也还没有模型的力可沿用：规则顶上，没有调用记录
+    unasked = _decide(1, first.state, vendor_down, max_steps=100)
+    assert (unasked.used_llm, unasked.fallback) == (False, True)
+    assert unasked.audit_ids == ()
+
+    second = _decide(5, unasked.state, vendor_down, max_steps=100)
+    assert second.state.degraded_at_step is None
+    assert second.audit_ids == (21, 22)
+
+    # 连续第三次失败：从这一步起降级。这一次也是问过的
+    third = _decide(10, second.state, vendor_down, max_steps=100)
+    assert third.state.degraded_at_step == 10
+    assert third.audit_ids == (21, 22)
+
+    # 已经降级：后面每一步直接按规则算，不再问模型
+    degraded = _decide(11, third.state, vendor_down, max_steps=100)
+    assert (degraded.used_llm, degraded.fallback) == (False, True)
+    assert degraded.audit_ids == ()
+
+    # 预算用完同样不再问：10 步只有 2 次预算，第三次到了决策步也不再出网
+    short_first = _decide(0, policy.create_policy_state(), vendor_down)
+    short_second = _decide(5, short_first.state, vendor_down)
+    exhausted = _decide(10, short_second.state, vendor_down)
+    assert exhausted.state.budget_exhausted and exhausted.fallback
+    assert exhausted.audit_ids == ()
+
+    async def ok_invoke(messages, max_tokens):  # noqa: ANN001, ANN202
+        return policy.LlmInvokeResult(
+            content='{"forceX": 2, "forceZ": 0}', model="stub-model", audit_ids=(30,)
+        )
+
+    asked = _decide(0, policy.create_policy_state(), ok_invoke)
+    assert asked.used_llm and asked.audit_ids == (30,)
+    reused = _decide(1, asked.state, ok_invoke)
+    assert not reused.used_llm and not reused.fallback and reused.audit_ids == ()
 
 
 def test_prompt_is_the_same_text_as_the_browser_side():

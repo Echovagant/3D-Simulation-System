@@ -296,6 +296,8 @@ class LlmInvokeResult:
 
     ``provider_id`` / ``model`` 是真正应答的厂商与模型（故障转移时可能不是请求里
     指定的那家），写进审计行用；出网层给不出来时留空。
+    ``audit_ids`` 是托管通道为这次请求写下的调用记录行号（故障转移里失败的尝试也在内）；
+    ``error`` 是出网层给出的失败原因，有它时正文为空。
     """
 
     content: str
@@ -303,6 +305,8 @@ class LlmInvokeResult:
     completion_tokens: int = 0
     provider_id: str | None = None
     model: str | None = None
+    audit_ids: tuple[int, ...] = ()
+    error: str | None = None
 
 
 # 出网口：消息列表 + 输出上限 → 正文与用量；失败允许抛异常（由这一层兜住）
@@ -325,6 +329,8 @@ class ProposalResult:
     model: str | None = None
     # 模型原话（截到 RAW_MAX_CHARS），只在解析成功时保留
     raw: str | None = None
+    # 这次出网对应的托管调用记录行号：成败都带着，事后查得到「这一步问过哪几次」
+    audit_ids: tuple[int, ...] = ()
 
 
 async def propose_force_action(
@@ -340,11 +346,15 @@ async def propose_force_action(
         return ProposalResult(ok=False, error=f"LLM 调用异常：{message}")
 
     if not result.content:
-        return ProposalResult(ok=False, error="模型返回了空内容，可稍后重试")
+        return ProposalResult(
+            ok=False,
+            error=result.error or "模型返回了空内容，可稍后重试",
+            audit_ids=result.audit_ids,
+        )
 
     parsed = parse_force_proposal(result.content, float(snapshot.get("forceLimit", 0.0)))
     if not parsed.ok:
-        return ProposalResult(ok=False, error=parsed.error)
+        return ProposalResult(ok=False, error=parsed.error, audit_ids=result.audit_ids)
 
     return ProposalResult(
         ok=True,
@@ -357,6 +367,7 @@ async def propose_force_action(
         provider_id=result.provider_id,
         model=result.model,
         raw=result.content[:RAW_MAX_CHARS],
+        audit_ids=result.audit_ids,
     )
 
 
@@ -395,7 +406,8 @@ class LlmForceDecision:
 
     ``used_llm`` 是这一步真的问了模型；``fallback`` 是没听模型的（失败或已降级，
     按规则算）；两者都是 False 表示沿用上一次决策的力。后面几个字段只在
-    ``used_llm`` 为真时有值，原样写进这一步的审计行。
+    ``used_llm`` 为真时有值，原样写进这一步的审计行。``audit_ids`` 例外：
+    这一步只要问过模型（成败不论）就带着对应的托管调用记录行号。
     """
 
     action: tuple[float, float]
@@ -409,6 +421,7 @@ class LlmForceDecision:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     raw: str | None = None
+    audit_ids: tuple[int, ...] = ()
 
 
 def create_policy_state() -> LlmPolicyState:
@@ -553,6 +566,8 @@ async def decide_llm_force(
                         "llm_calls": state.llm_calls + call_increment,
                     },
                 ),
+                # 问是问过了：失败的几次尝试也留得下调用记录行号
+                audit_ids=proposal.audit_ids,
             )
         last_action = state.last_action
         return LlmForceDecision(
@@ -571,6 +586,7 @@ async def decide_llm_force(
             # 沿用的是上一次模型出的力，就写那一次的模型；换规则顶上则没有模型可写
             provider_id=state.last_provider_id if last_action is not None else None,
             model=state.last_model if last_action is not None else None,
+            audit_ids=proposal.audit_ids,
         )
 
     return LlmForceDecision(
@@ -596,4 +612,5 @@ async def decide_llm_force(
         prompt_tokens=proposal.prompt_tokens,
         completion_tokens=proposal.completion_tokens,
         raw=proposal.raw,
+        audit_ids=proposal.audit_ids,
     )

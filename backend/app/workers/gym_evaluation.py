@@ -41,6 +41,7 @@ def _llm_step_source(
     类别一律是 llm：这一步的力要么来自模型，要么是模型这条路线没走通时的回落，
     哪一种由 usedLlm / fallback / reused 如实标出。模型与服务商记实际应答的那一家
     （故障转移时可能不是请求里点名的）；问模型的那一步才带收窄、token 与原话。
+    只要问过模型（成败不论），就带这次请求对应的托管调用记录行号。
     """
     asked = decision.used_llm
     # 问模型的那一步：出网层报不出是哪家应答时，退到请求里点名的那一家；
@@ -65,6 +66,7 @@ def _llm_step_source(
         "promptTokens": decision.prompt_tokens if asked else None,
         "completionTokens": decision.completion_tokens if asked else None,
         "raw": decision.raw if asked else None,
+        "callAuditIds": list(decision.audit_ids) or None,
     }
 
 
@@ -75,6 +77,9 @@ def _make_invoke(
 
     ``complete`` 是同步的（内部 httpx.Client），放线程里跑；线程里另开一个
     DB Session，避免与事件循环里的 gym 审计 Session 跨线程共用。
+
+    托管调用失败不往上抛：原因与这次请求写下的调用记录行号一起作为
+    「正文为空的出网结果」交回策略层——失败的几次尝试同样对得上调用记录。
     """
     provider_id = (llm_config or {}).get("providerId")
     model = (llm_config or {}).get("model")
@@ -98,16 +103,23 @@ def _make_invoke(
                         max_tokens=max_tokens,
                     ),
                 )
-                usage = response.usage
+            except ApiError as error:
                 return gym_llm_policy.LlmInvokeResult(
-                    content=response.content,
-                    prompt_tokens=(usage.prompt_tokens or 0) if usage else 0,
-                    completion_tokens=(usage.completion_tokens or 0) if usage else 0,
-                    provider_id=response.provider_id,
-                    model=response.model,
+                    content="",
+                    error=error.message,
+                    audit_ids=llm_proxy.audit_ids_from_error(error),
                 )
             finally:
                 db.close()
+            usage = response.usage
+            return gym_llm_policy.LlmInvokeResult(
+                content=response.content,
+                prompt_tokens=(usage.prompt_tokens or 0) if usage else 0,
+                completion_tokens=(usage.completion_tokens or 0) if usage else 0,
+                provider_id=response.provider_id,
+                model=response.model,
+                audit_ids=tuple(response.audit_ids),
+            )
 
         return await asyncio.to_thread(call)
 

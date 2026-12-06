@@ -301,6 +301,8 @@ class ProviderAttempt:
     upstream_status: int | None = None
     # 换不换下一家：网络失败 / 429 / 5xx 才换；其它 4xx 是请求本身有问题。
     retryable: bool = False
+    # 这次尝试在 llm_call_audit 里的行号；调用方凭它把「一步动作」和「哪次调用」对上
+    audit_id: int | None = None
 
 
 def build_request(
@@ -641,7 +643,28 @@ def _attempt_detail(attempt: ProviderAttempt) -> dict[str, Any]:
         "errorCode": attempt.error_code,
         "status": attempt.upstream_status,
         "message": attempt.error_message,
+        "auditId": attempt.audit_id,
     }
+
+
+def _audit_ids(attempts: list[ProviderAttempt]) -> list[int]:
+    """这次请求写下的调用记录行号，按尝试的先后。"""
+    return [attempt.audit_id for attempt in attempts if attempt.audit_id is not None]
+
+
+def audit_ids_from_error(error: ApiError) -> tuple[int, ...]:
+    """从 ``complete`` 抛出的错误里取这次请求写下的调用记录行号。
+
+    打过厂商的失败（单家出错、候选全败）行号在 ``detail["auditIds"]``；
+    配额用完、没配 key 这些还没打到厂商的错误，没有行号。
+    """
+    detail = error.detail
+    if not isinstance(detail, dict):
+        return ()
+    raw = detail.get("auditIds")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(item for item in raw if isinstance(item, int) and not isinstance(item, bool))
 
 
 def complete(
@@ -653,6 +676,8 @@ def complete(
     """托管调用的主流程：配额 → 取密钥 → 逐个候选试 → 记账。
 
     每次尝试都写一行审计；故障转移中换厂家的失败尝试**也各写一行**。
+    行号随响应回去（``auditIds``），失败时在错误详情的每次尝试里（``auditId``）：
+    调用方把它记到自己那一侧的审计行上，两边才对得上。
     """
     max_tokens, messages = _validate(payload)
     candidates = _candidates(payload.provider_id)
@@ -693,7 +718,7 @@ def complete(
 
         model = payload.model or provider.model
         attempt = _call_provider(provider, model, messages, max_tokens, plaintext, transport)
-        llm_audit.record_attempt(
+        row = llm_audit.record_attempt(
             session,
             owner_token,
             attempt.provider_id,
@@ -704,6 +729,7 @@ def complete(
             attempt.completion_tokens,
             attempt.error_code,
         )
+        attempt.audit_id = row.id
         attempts.append(attempt)
 
         if attempt.ok:
@@ -719,6 +745,7 @@ def complete(
                 provider_id=attempt.provider_id,
                 model=attempt.model,
                 finish_reason=attempt.finish_reason,
+                audit_ids=_audit_ids(attempts),
             )
 
         if not attempt.retryable:
@@ -727,7 +754,10 @@ def complete(
                 status_code=502,
                 code="llm_upstream_failed",
                 message=f"厂商返回错误：{attempt.provider_id}",
-                detail={"attempts": [_attempt_detail(attempt)]},
+                detail={
+                    "attempts": [_attempt_detail(attempt)],
+                    "auditIds": _audit_ids(attempts),
+                },
             )
 
     if not attempts:
@@ -741,5 +771,8 @@ def complete(
         status_code=502,
         code="llm_provider_failed",
         message="所有候选厂商都失败",
-        detail={"attempts": [_attempt_detail(attempt) for attempt in attempts]},
+        detail={
+            "attempts": [_attempt_detail(attempt) for attempt in attempts],
+            "auditIds": _audit_ids(attempts),
+        },
     )

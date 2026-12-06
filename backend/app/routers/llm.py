@@ -7,13 +7,15 @@
 from __future__ import annotations
 
 import httpx
-from fastapi import APIRouter, Depends, Header, Path, status
+from fastapi import APIRouter, Depends, Header, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_session
 from app.errors import ApiError
+from app.models import LlmCallAudit
 from app.schemas import (
+    LlmCallRecord,
     LlmCompleteRequest,
     LlmCompletionResponse,
     LlmKeyCreated,
@@ -26,6 +28,10 @@ from app.services import key_vault, llm_audit, llm_proxy
 router = APIRouter(prefix="/llm", tags=["llm"])
 
 _OWNER_TOKEN_MAX = 128
+# 一次最多查多少条调用记录（一步动作对应不了这么多，够用了）
+_CALL_IDS_MAX = 50
+# 行号是库里的自增主键（64 位整数）
+_CALL_ID_MAX = 2**63 - 1
 
 
 def require_owner_token(
@@ -135,6 +141,62 @@ def complete(
 ) -> LlmCompletionResponse:
     """归一化的调用：前端只说「要什么」，三家协议全在后端。"""
     return llm_proxy.complete(session, owner_token, payload, transport)
+
+
+def _call_record(row: LlmCallAudit) -> LlmCallRecord:
+    return LlmCallRecord(
+        id=row.id,
+        ts=row.ts,
+        provider_id=row.provider_id,
+        model=row.model,
+        ok=row.ok,
+        latency_ms=row.latency_ms,
+        prompt_tokens=row.prompt_tokens,
+        completion_tokens=row.completion_tokens,
+        error_code=row.error_code,
+    )
+
+
+@router.get(
+    "/calls", response_model=list[LlmCallRecord], summary="按编号取托管调用记录（只回自己的）"
+)
+def list_calls(
+    ids: str = Query(min_length=1, max_length=512),
+    owner_token: str = Depends(require_owner_token),
+    session: Session = Depends(get_session),
+) -> list[LlmCallRecord]:
+    """审计行上记着调用编号，凭它回看这一步对应哪几次对厂商的尝试。
+
+    ``ids`` 是逗号分隔的行号，按传入的先后回；不是这个 owner 的行号与不存在的
+    行号同样不回——越权不能靠猜行号。不回任何密钥、请求正文或厂商原文。
+    """
+    wanted: list[int] = []
+    for part in ids.split(","):
+        part = part.strip()
+        # isdecimal 而不是 isdigit：上标之类的字符 isdigit 为真，int 却会抛异常
+        if not part.isdecimal():
+            raise ApiError(
+                status_code=422,
+                code="llm_invalid_request",
+                message="ids 要是逗号分隔的正整数行号",
+            )
+        number = int(part)
+        # 行号是库里的自增主键：超出 64 位整数范围的不是行号，真拿去查数据库会溢出
+        if number < 1 or number > _CALL_ID_MAX:
+            raise ApiError(
+                status_code=422,
+                code="llm_invalid_request",
+                message="ids 要是逗号分隔的正整数行号",
+            )
+        wanted.append(number)
+    if len(wanted) > _CALL_IDS_MAX:
+        raise ApiError(
+            status_code=422,
+            code="llm_invalid_request",
+            message=f"一次最多查 {_CALL_IDS_MAX} 条调用记录",
+        )
+    rows = llm_audit.calls_by_ids(session, owner_token, wanted)
+    return [_call_record(row) for row in rows]
 
 
 @router.get("/quota", response_model=LlmQuotaStatus, summary="查今天的托管额度")

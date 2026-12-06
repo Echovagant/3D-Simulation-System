@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import Base, SessionLocal
+from app.errors import ApiError
 from app.models import LlmCallAudit, LlmKeyVault
 from app.services import key_vault, llm_proxy
 
@@ -780,8 +781,235 @@ def test_all_candidates_fail(
     assert error["code"] == "llm_provider_failed"
     attempts = error["detail"]["attempts"]
     assert len(attempts) == 2
-    assert {attempt["providerId"] for attempt in attempts} == {"minimax", "deepseek"}
     assert fake_provider.count == 2
+
+
+# --------------------------------------------------------------------------
+# 调用记录的关联键
+# --------------------------------------------------------------------------
+
+
+def _audit_ids() -> list[int]:
+    """库里现有的调用记录行号，按先后。"""
+    with SessionLocal() as session:
+        rows = session.query(LlmCallAudit).order_by(LlmCallAudit.id).all()
+        return [row.id for row in rows]
+
+
+def _calls(client: TestClient, ids: str, owner: str = OWNER) -> httpx.Response:
+    return client.get("/api/llm/calls", params={"ids": ids}, headers=_headers(owner))
+
+
+def _error_of(response: httpx.Response) -> ApiError:
+    """把后端回的错误信封还原成 ApiError（调用方在进程内拿到的就是它）。"""
+    body = response.json()["error"]
+    return ApiError(
+        status_code=response.status_code,
+        code=body["code"],
+        message=body["message"],
+        detail=body["detail"],
+    )
+
+
+def test_complete_returns_the_call_record_ids(
+    client: TestClient, fake_provider: FakeProvider
+) -> None:
+    """托管调用回的 auditIds 就是它写下的调用记录行号；凭行号查得到这条记录。"""
+    fake_provider.install(lambda request: _ok_openai("done"))
+    _store_key(client, "minimax")
+
+    body = _complete(
+        client,
+        {"providerId": "minimax", "messages": [{"role": "user", "content": "hi"}]},
+    ).json()
+    (audit_id,) = body["auditIds"]
+    assert body["auditIds"] == _audit_ids()
+
+    records = _calls(client, str(audit_id))
+    assert records.status_code == 200
+    (record,) = records.json()
+    assert record["id"] == audit_id
+    assert record["providerId"] == "minimax"
+    assert record["model"] == llm_proxy.find_provider("minimax").model
+    assert record["ok"] is True
+    assert isinstance(record["latencyMs"], int)
+    assert record["errorCode"] is None
+    assert record["ts"]
+
+
+def test_failover_lists_every_attempt_in_audit_ids(
+    client: TestClient, fake_provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """故障转移里失败的那次尝试也写了一行：auditIds 按先后把它和成功的那次都列出来。"""
+    monkeypatch.setattr(settings, "llm_fallback_order", ["minimax", "deepseek"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.minimax.io":
+            return _json_response({"error": {"message": "boom"}}, status_code=500)
+        return _ok_openai("from deepseek")
+
+    fake_provider.install(handler)
+    _store_key(client, "minimax")
+    _store_key(client, "deepseek")
+
+    body = _complete(client, {"messages": [{"role": "user", "content": "hi"}]}).json()
+    failed_id, ok_id = body["auditIds"]
+    assert body["auditIds"] == _audit_ids()
+
+    records = _calls(client, f"{failed_id},{ok_id}").json()
+    assert [
+        (item["id"], item["providerId"], item["ok"], item["errorCode"]) for item in records
+    ] == [
+        (failed_id, "minimax", False, "upstream_server_error"),
+        (ok_id, "deepseek", True, None),
+    ]
+
+
+def test_failed_call_reports_its_audit_ids(
+    client: TestClient, fake_provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """厂商出错时行号在错误详情里：每次尝试带自己的 auditId，auditIds 是这次请求的全部。"""
+    monkeypatch.setattr(settings, "llm_fallback_order", ["minimax", "deepseek"])
+    fake_provider.install(
+        lambda request: _json_response({"error": {"message": "boom"}}, status_code=503)
+    )
+    _store_key(client, "minimax")
+    _store_key(client, "deepseek")
+
+    response = _complete(client, {"messages": [{"role": "user", "content": "hi"}]})
+    assert response.status_code == 502
+    detail = response.json()["error"]["detail"]
+    assert detail["auditIds"] == _audit_ids()
+    assert [attempt["auditId"] for attempt in detail["attempts"]] == detail["auditIds"]
+    assert all(attempt["ok"] is False for attempt in detail["attempts"])
+    # 调用方从异常里原样取回同一批行号
+    assert llm_proxy.audit_ids_from_error(_error_of(response)) == tuple(detail["auditIds"])
+
+    # 厂商回 4xx（除 429）不换家：同样带着那一次的行号
+    fake_provider.install(
+        lambda request: _json_response({"error": {"message": "bad request"}}, status_code=400)
+    )
+    response = _complete(client, {"messages": [{"role": "user", "content": "hi"}]})
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert error["code"] == "llm_upstream_failed"
+    assert error["detail"]["auditIds"] == [_audit_ids()[-1]]
+    assert llm_proxy.audit_ids_from_error(_error_of(response)) == (_audit_ids()[-1],)
+
+
+def test_errors_before_any_attempt_carry_no_audit_ids(
+    client: TestClient, fake_provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """配额用完、没配 key 都不会打到厂商，也就没有调用记录：错误详情里没有行号可报。"""
+    monkeypatch.setattr(settings, "llm_quota_per_day", 1)
+    fake_provider.install(lambda request: _ok_openai())
+    _store_key(client, "minimax")
+
+    # 点名一家没配 key 的：直接 404，不偷偷换一家（那会花用户的钱），更不会打到厂商
+    missing_key = _complete(
+        client, {"providerId": "deepseek", "messages": [{"role": "user", "content": "hi"}]}
+    )
+    assert missing_key.status_code == 404
+    assert llm_proxy.audit_ids_from_error(_error_of(missing_key)) == ()
+    assert fake_provider.count == 0
+
+    _complete(client, {"providerId": "minimax", "messages": [{"role": "user", "content": "hi"}]})
+    quota = _complete(
+        client, {"providerId": "minimax", "messages": [{"role": "user", "content": "hi"}]}
+    )
+    assert quota.status_code == 429
+    assert "auditIds" not in (quota.json()["error"]["detail"] or {})
+    assert llm_proxy.audit_ids_from_error(_error_of(quota)) == ()
+    # 只有中间那一次真的打到了厂商
+    assert fake_provider.count == 1
+
+
+def test_call_records_are_private_and_follow_the_asked_order(client: TestClient) -> None:
+    """按行号取调用记录：只回自己的，按问的先后回，不存在的行号不回。"""
+    with SessionLocal() as session:
+        mine = [
+            LlmCallAudit(
+                owner_token=OWNER, provider_id="minimax", model="m", ok=True, latency_ms=1
+            ),
+            LlmCallAudit(
+                owner_token=OWNER,
+                provider_id="deepseek",
+                model="d",
+                ok=False,
+                latency_ms=2,
+                error_code="upstream_server_error",
+            ),
+        ]
+        theirs = LlmCallAudit(
+            owner_token=OTHER_OWNER, provider_id="minimax", model="m", ok=True, latency_ms=3
+        )
+        session.add_all([*mine, theirs])
+        session.commit()
+        first, second, stranger = mine[0].id, mine[1].id, theirs.id
+
+    records = _calls(client, f"{second},{first},{stranger},{first}")
+    assert records.status_code == 200
+    assert [item["id"] for item in records.json()] == [second, first]
+    assert [item["ok"] for item in records.json()] == [False, True]
+
+    # 别人的行号：不是 403 也不是 404，就是查不到——猜行号问不出任何信息
+    assert _calls(client, str(stranger)).json() == []
+    assert _calls(client, str(first), owner=OTHER_OWNER).json() == []
+    assert _calls(client, "999999").json() == []
+
+
+@pytest.mark.parametrize("ids", ["0", "-1", "abc", "1.5", "1,,2", "²", "9" * 400])
+def test_call_record_ids_must_be_row_numbers(client: TestClient, ids: str) -> None:
+    response = _calls(client, ids)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "llm_invalid_request"
+
+
+def test_call_record_query_limits(client: TestClient) -> None:
+    """一次最多 50 个行号；空串、缺参数、不带身份头，各有各的错。"""
+    too_many = _calls(client, ",".join(["1"] * 51))
+    assert too_many.status_code == 422
+    assert too_many.json()["error"]["code"] == "llm_invalid_request"
+
+    # 刚好 50 个（重复的只算一个）能查；空格不影响
+    assert _calls(client, ",".join(["1"] * 50)).status_code == 200
+    assert _calls(client, "1, 2").json() == []
+
+    assert client.get("/api/llm/calls", params={"ids": ""}, headers=_headers()).status_code == 422
+    assert client.get("/api/llm/calls", headers=_headers()).status_code == 422
+    anonymous = client.get("/api/llm/calls", params={"ids": "1"})
+    assert anonymous.status_code == 401
+    assert anonymous.json()["error"]["code"] == "owner_token_required"
+
+
+def test_call_records_hold_no_secret_and_only_metadata(
+    client: TestClient, fake_provider: FakeProvider
+) -> None:
+    """按行号查到的记录只有「发生了什么」：没有密钥、请求正文或厂商原文。"""
+    secret = "sk-live-SUPERSECRET-0123456789abcdef"  # secret-scan: allow
+    fake_provider.install(lambda request: _ok_openai("vendor raw reply"))
+    _store_key(client, "minimax", api_key=secret)
+    _complete(
+        client,
+        {"providerId": "minimax", "messages": [{"role": "user", "content": "private prompt"}]},
+    )
+
+    response = _calls(client, str(_audit_ids()[0]))
+    assert secret not in response.text
+    assert "private prompt" not in response.text
+    assert "vendor raw reply" not in response.text
+    (record,) = response.json()
+    assert set(record) == {
+        "id",
+        "ts",
+        "providerId",
+        "model",
+        "ok",
+        "latencyMs",
+        "promptTokens",
+        "completionTokens",
+        "errorCode",
+    }
 
 
 # --------------------------------------------------------------------------
@@ -867,7 +1095,7 @@ def test_audit_rows_hold_no_secret(client: TestClient, fake_provider: FakeProvid
         {"providerId": "minimax", "messages": [{"role": "user", "content": "hi"}]},
     )
 
-    # 审计读取端点已移除，但审计仍在落库——这里直接查库，验证落库行不带密钥。
+    # 这里直接查库，验证落库行本身不带密钥；按行号读取的接口另有用例盯着
     with SessionLocal() as session:
         rows = session.query(LlmCallAudit).all()
         assert rows
