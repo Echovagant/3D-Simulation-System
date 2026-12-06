@@ -36,8 +36,13 @@
         title="只看力是谁定的某一种条目"
       >
         <option value="all">全部来源</option>
-        <option v-for="source in sourceOptions" :key="sourceKey(source)" :value="sourceKey(source)">
-          {{ sourceLabel(source) }}
+        <option
+          v-for="origin in sourceOptions"
+          :key="origin"
+          :value="origin"
+          :title="originNote(origin)"
+        >
+          {{ originLabel(origin) }}
         </option>
       </select>
     </div>
@@ -107,8 +112,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useGymWorkbenchStore, AUDIT_POLL_INTERVAL_MS } from '@/stores/gymWorkbenchStore'
-import type { GymStepLogItem, GymStepLogSource } from '@/services/api/gymWorkbench'
-import { sourceLabel } from '@/services/gym/stepTrace'
+import type { GymStepLogItem } from '@/services/api/gymWorkbench'
+import { originLabel, originNote, stepOrigin, type StepOrigin } from '@/services/gym/stepTrace'
 import WorkbenchTrail from './WorkbenchTrail.vue'
 
 /** 回合过滤下拉里「全部」的哨兵值（select 的 value 只能是字符串，用 NaN 当哨兵不稳） */
@@ -150,23 +155,34 @@ const matchesStatus = (item: RowLike, status: StatusFilter): boolean => {
   return item.terminated || item.truncated
 }
 
-/** 来源筛选同样只在界面上做；「这一步的力是谁定的」 */
-type SourceFilter = 'all' | 'none' | GymStepLogSource
+/**
+ * 来源筛选同样只在界面上做；「这一步的力是谁定的」。
+ * LLM 路线上分四种：模型这次出的 / 沿用上一次的 / 没答上用了更早一次模型出的力 / 没答上规则顶上的。
+ */
+type SourceFilter = 'all' | StepOrigin
 const sourceModel = ref<SourceFilter>('all')
 
 /** 来源的固定顺序：下拉里按这个次序列，叫法与表格、步详情是同一套 */
-const SOURCE_ORDER: Array<GymStepLogSource | null> = ['manual', 'llm', 'rule', 'client', null]
-
-/** 旧行没有来源，下拉里用 none 指它（select 的值只能是字符串） */
-const sourceKey = (source: GymStepLogSource | null): SourceFilter => source ?? 'none'
+const SOURCE_ORDER: StepOrigin[] = [
+  'manual',
+  'llm',
+  'llm-reused',
+  'llm-stale',
+  'rule-fallback',
+  'rule',
+  'client',
+  'none',
+]
 
 /** 只列这个会话里出现过的来源，免得选到一个空结果 */
 const sourceOptions = computed(() =>
-  SOURCE_ORDER.filter((source) => store.logs.some((item) => item.source === source)),
+  SOURCE_ORDER.filter((origin) => store.logs.some((item) => stepOrigin(item) === origin)),
 )
 
-const matchesSource = (item: Pick<GymStepLogItem, 'source'>, filter: SourceFilter): boolean =>
-  filter === 'all' || sourceKey(item.source) === filter
+const matchesSource = (
+  item: Pick<GymStepLogItem, 'source' | 'sourceMeta'>,
+  filter: SourceFilter,
+): boolean => filter === 'all' || stepOrigin(item) === filter
 
 /** 按筛选后的日志，最新在最上 */
 const visibleLogs = computed(() =>

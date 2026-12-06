@@ -73,9 +73,14 @@
       </div>
     </dl>
 
-    <!-- 这一步的力是谁定的 -->
+    <!-- 这一步的力是谁定的：短叫法，后面跟一句说明（规则顶上的不标成 LLM） -->
     <h4 class="wb-detail-title">动作来源</h4>
-    <p class="wb-step-source">{{ sourceLabel(row.source) }}</p>
+    <p class="wb-step-source">
+      <span>{{ sourceLabel(row) }}</span>
+      <span v-if="sourceHeadlineNote(row)" class="wb-step-source-note" data-testid="wb-step-source-note">
+        · {{ sourceHeadlineNote(row) }}
+      </span>
+    </p>
     <dl v-if="sourceDetailLines(row).length" class="wb-detail-list">
       <div v-for="line in sourceDetailLines(row)" :key="line.label" class="wb-detail-row">
         <dt>{{ line.label }}</dt>
@@ -108,6 +113,7 @@ import {
   explainErrorCode,
   observationLines,
   sourceDetailLines,
+  sourceHeadlineNote,
   sourceLabel,
   type StepSnapshotState,
 } from '@/services/gym/stepTrace'
@@ -255,6 +261,12 @@ const formatForce = (value: number): string =>
   margin: 0;
   font-size: 12px;
   color: var(--text-1);
+}
+
+/* 叫法后面的那一句说明（沿用 / 旧值 / 规则顶上）：跟正文同色，换行了也读得清 */
+.wb-step-source-note {
+  margin-left: 8px;
+  color: var(--text-2);
 }
 
 .wb-detail-list {

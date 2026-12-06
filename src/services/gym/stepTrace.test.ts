@@ -8,7 +8,10 @@ import {
   observationLines,
   provenanceOfProposal,
   sourceDetailLines,
+  sourceHeadlineNote,
   sourceLabel,
+  sourceNote,
+  stepOrigin,
   trailPoints,
 } from './stepTrace'
 
@@ -68,13 +71,63 @@ const ready = (snapshot: GymObservation): { status: 'ready'; snapshot: GymObserv
   snapshot,
 })
 
-describe('sourceLabel', () => {
-  it('四类来源各有一个叫法，旧行如实说未记录', () => {
-    expect(sourceLabel('manual')).toBe('人工')
-    expect(sourceLabel('llm')).toBe('LLM')
-    expect(sourceLabel('rule')).toBe('规则')
-    expect(sourceLabel('client')).toBe('外部')
-    expect(sourceLabel(null)).toBe('未记录')
+describe('来源：这一步的力是谁定的', () => {
+  const llmRow = (sourceMeta: NonNullable<GymStepLogItem['sourceMeta']>): GymStepLogItem =>
+    row(1, { source: 'llm', sourceMeta })
+
+  it('人工 / 规则 / 外部 / 旧行各有一个叫法', () => {
+    expect(stepOrigin(row(1, { source: 'manual' }))).toBe('manual')
+    expect(stepOrigin(row(1, { source: 'rule' }))).toBe('rule')
+    expect(stepOrigin(row(1, { source: 'client' }))).toBe('client')
+    expect(stepOrigin(row(1, { source: null }))).toBe('none')
+    expect(sourceLabel(row(1, { source: 'manual' }))).toBe('人工')
+    expect(sourceLabel(row(1, { source: 'rule' }))).toBe('规则')
+    expect(sourceLabel(row(1, { source: 'client' }))).toBe('外部')
+    expect(sourceLabel(row(1, { source: null }))).toBe('未记录')
+  })
+
+  it('LLM 路线上分四种：这次出的 / 沿用 / 没答上用了更早一次它出的力 / 没答上规则顶上的', () => {
+    expect(stepOrigin(llmRow({ usedLlm: true, fallback: false, reused: false, model: 'm' }))).toBe(
+      'llm',
+    )
+    // 交互式发的提议没有逐项标记：模型这次出的
+    expect(stepOrigin(llmRow({ model: 'stub-model' }))).toBe('llm')
+    expect(stepOrigin(llmRow({ usedLlm: false, fallback: false, reused: true }))).toBe('llm-reused')
+    expect(stepOrigin(llmRow({ usedLlm: false, fallback: true, reused: false }))).toBe(
+      'rule-fallback',
+    )
+    // 没答上、但沿用的是更早一次模型出的力：写得出是哪个模型出的
+    expect(
+      stepOrigin(
+        llmRow({
+          usedLlm: false,
+          fallback: true,
+          reused: false,
+          model: 'stub-model',
+          providerId: 'minimax',
+        }),
+      ),
+    ).toBe('llm-stale')
+  })
+
+  it('规则顶上的那一步不再标成 LLM；每种叫法都配一句说明', () => {
+    const fallback = llmRow({ usedLlm: false, fallback: true, reused: false })
+    expect(sourceLabel(fallback)).toBe('规则顶上')
+    expect(sourceNote(fallback)).toBe('问过模型但没答上，按规则算的力')
+
+    expect(sourceLabel(llmRow({ reused: true }))).toBe('LLM 沿用')
+    expect(sourceLabel(llmRow({ fallback: true, model: 'm' }))).toBe('LLM 旧值')
+    expect(sourceLabel(llmRow({ usedLlm: true }))).toBe('LLM')
+  })
+
+  it('步详情抬头只给容易看错的三种加说明；来源明细里不再重复这一句', () => {
+    expect(sourceHeadlineNote(llmRow({ usedLlm: true }))).toBe('')
+    expect(sourceHeadlineNote(row(1, { source: 'manual' }))).toBe('')
+    expect(sourceHeadlineNote(llmRow({ fallback: true }))).toBe('问过模型但没答上，按规则算的力')
+    expect(sourceHeadlineNote(llmRow({ reused: true }))).toBe('没有重新问模型，沿用上一次决策的力')
+    expect(sourceHeadlineNote(llmRow({ fallback: true, model: 'm' }))).toBe(
+      '模型这次没答上，用的是更早一次它出的力',
+    )
   })
 })
 
@@ -129,19 +182,24 @@ describe('sourceDetailLines', () => {
     ])
   })
 
-  it('评测的规则策略：写策略与任务号；沿用与回落各有一句说明', () => {
+  it('评测的规则策略：写策略与任务号；沿用与回落的说明在抬头，明细里不重复', () => {
     // 任务号很长：只留前 8 位
     expect(
       sourceDetailLines(
         row(1, { source: 'rule', sourceMeta: { policyId: 'constant', jobId: '9222b3076f8d' } }),
       ),
     ).toEqual([{ label: '评测', value: 'constant · 任务 9222b307…' }])
-    expect(sourceDetailLines(row(1, { source: 'llm', sourceMeta: { reused: true } }))).toEqual([
-      { label: '这一步', value: '沿用上一次决策的力，没有重新问模型' },
-    ])
-    expect(sourceDetailLines(row(1, { source: 'llm', sourceMeta: { fallback: true } }))).toEqual([
-      { label: '这一步', value: '没听模型的：按规则算的力' },
-    ])
+    expect(sourceDetailLines(row(1, { source: 'llm', sourceMeta: { reused: true } }))).toEqual([])
+    expect(sourceDetailLines(row(1, { source: 'llm', sourceMeta: { fallback: true } }))).toEqual([])
+    // 旧值：写得出沿的是哪个模型出的力；这一步没有新的用量与原话
+    expect(
+      sourceDetailLines(
+        row(1, {
+          source: 'llm',
+          sourceMeta: { fallback: true, model: 'stub-model', providerId: 'minimax' },
+        }),
+      ),
+    ).toEqual([{ label: '模型', value: 'MiniMax / stub-model' }])
   })
 
   it('人工输入与旧行没有明细', () => {

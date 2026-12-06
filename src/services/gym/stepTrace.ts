@@ -1,5 +1,5 @@
 /**
- * 审计行的留档怎么读：来源的叫法、某一步的场地、轨迹点、一次提议怎么变成来源。
+ * 审计行的留档怎么读：这一步的力是谁定的、某一步的场地、轨迹点、一次提议怎么变成来源。
  *
  * 纯函数，不碰界面与网络——回放、表格、步详情都从这里取同一套口径。
  * 旧行（补留档之前写的）没有来源也没有快照：一律如实说「未记录」，
@@ -7,12 +7,7 @@
  */
 import { findProvider } from '@/config/llmProviders'
 import type { LlmCallRecord } from '@/services/api/llm'
-import type {
-  GymObservation,
-  GymStepLogItem,
-  GymStepLogSource,
-  GymStepSource,
-} from '@/services/api/gymWorkbench'
+import type { GymObservation, GymStepLogItem, GymStepSource } from '@/services/api/gymWorkbench'
 
 /** 一次 LLM 提议的留档里，写进审计行用得到的部分 */
 export interface ProposalProvenance {
@@ -45,16 +40,96 @@ export type StepSnapshotState =
   | { status: 'missing' }
   | { status: 'error'; error: string }
 
-const SOURCE_LABELS: Record<GymStepLogSource, string> = {
+/**
+ * 这一步的力到底是谁定的——比来源类别细一层。
+ *
+ * 类别（source）只说走的是哪条路线；LLM 这条路线上还有「这一步有没有真的听模型」。
+ * 模型没答上时，有的步是规则顶上的，有的步沿用的是更早一次模型出的力，
+ * 笼统标成「LLM」就是把规则算的力说成模型出的。
+ */
+export type StepOrigin =
+  /** 人工输入 */
+  | 'manual'
+  /** 这一步的力是模型这次出的 */
+  | 'llm'
+  /** 没有重新问模型，沿用上一次决策的力 */
+  | 'llm-reused'
+  /** 这次问了模型没答上，用的是更早一次它出的力 */
+  | 'llm-stale'
+  /** 问过模型但没答上，按规则算的力 */
+  | 'rule-fallback'
+  /** 规则策略 */
+  | 'rule'
+  /** 外部程序 */
+  | 'client'
+  /** 旧行，没记来源 */
+  | 'none'
+
+/** 表格那一格里的短叫法（右栏窄，四个字以内） */
+const ORIGIN_LABELS: Record<StepOrigin, string> = {
   manual: '人工',
   llm: 'LLM',
+  'llm-reused': 'LLM 沿用',
+  'llm-stale': 'LLM 旧值',
+  'rule-fallback': '规则顶上',
   rule: '规则',
   client: '外部',
+  none: '未记录',
 }
 
-/** 来源的叫法；旧行没有来源 */
-export const sourceLabel = (source: GymStepLogSource | null): string =>
-  source ? SOURCE_LABELS[source] : '未记录'
+/** 每一种的一句话说明：鼠标停上去、步详情抬头都写这句 */
+const ORIGIN_NOTES: Record<StepOrigin, string> = {
+  manual: '这一步的力是人工输入的',
+  llm: '这一步的力是模型这次出的',
+  'llm-reused': '没有重新问模型，沿用上一次决策的力',
+  'llm-stale': '模型这次没答上，用的是更早一次它出的力',
+  'rule-fallback': '问过模型但没答上，按规则算的力',
+  rule: '规则策略算出来的力',
+  client: '外部程序发的动作，没带来源',
+  none: '这一行写在补留档之前，没有记录来源',
+}
+
+type SourceLike = Pick<GymStepLogItem, 'source' | 'sourceMeta'>
+
+/** 这一步的力是谁定的：由来源类别和这一步的明细一起定 */
+export const stepOrigin = (row: SourceLike): StepOrigin => {
+  if (row.source === null) return 'none'
+  if (row.source !== 'llm') return row.source
+  const meta = row.sourceMeta
+  if (meta?.usedLlm) return 'llm'
+  if (meta?.fallback) {
+    // 沿用的是上一次模型出的力时，写得出是哪个模型出的；换规则顶上则没有模型可写
+    return meta.model || meta.providerId ? 'llm-stale' : 'rule-fallback'
+  }
+  if (meta?.reused) return 'llm-reused'
+  // 没有逐项标记的 LLM 行（交互式发的提议）：模型这次出的
+  return 'llm'
+}
+
+/** 某一种来源在表格里的短叫法 */
+export const originLabel = (origin: StepOrigin): string => ORIGIN_LABELS[origin]
+
+/** 某一种来源的一句话说明 */
+export const originNote = (origin: StepOrigin): string => ORIGIN_NOTES[origin]
+
+/** 来源的叫法（表格那一格）；旧行如实说未记录 */
+export const sourceLabel = (row: SourceLike): string => originLabel(stepOrigin(row))
+
+/** 来源的一句话说明；与叫法同一套口径 */
+export const sourceNote = (row: SourceLike): string => originNote(stepOrigin(row))
+
+/** 不点开就容易看错来源的那三种：其余的短叫法已经说清了 */
+const NOTABLE_ORIGINS: ReadonlySet<StepOrigin> = new Set<StepOrigin>([
+  'llm-reused',
+  'llm-stale',
+  'rule-fallback',
+])
+
+/** 步详情抬头里跟在叫法后面的那一句；不需要加的来源返回空串 */
+export const sourceHeadlineNote = (row: SourceLike): string => {
+  const origin = stepOrigin(row)
+  return NOTABLE_ORIGINS.has(origin) ? ORIGIN_NOTES[origin] : ''
+}
 
 /** 某一步当时的场地：快照取到了就是那一步之后的观测，旧行与还没取到的是 null */
 const observationOfStep = (state: StepSnapshotState | undefined): GymObservation | null =>
@@ -89,8 +164,7 @@ export const sourceDetailLines = (
     lines.push({ label: '模型', value: whoAnswered(meta.providerId, meta.model) })
   }
   if (meta.promptVersion) lines.push({ label: '提示词', value: meta.promptVersion })
-  if (meta.fallback) lines.push({ label: '这一步', value: '没听模型的：按规则算的力' })
-  else if (meta.reused) lines.push({ label: '这一步', value: '沿用上一次决策的力，没有重新问模型' })
+  // 模型没答上 / 沿用上一次的那几种，力的来处写在抬头的叫法旁边（sourceHeadlineNote），这里不重复
   if (meta.clamped) {
     const from = meta.clampedFrom
       ? `，原来想给 (${round1(meta.clampedFrom.x)}, ${round1(meta.clampedFrom.z)}) N`

@@ -142,6 +142,46 @@ describe('WorkbenchStepDetail', () => {
     wrapper.unmount()
   })
 
+  it('规则顶上的一步：抬头写「规则顶上」和原因，不写 LLM；旧值写明沿的是哪个模型出的力', () => {
+    /** 抬头里的两段：叫法、跟在后面的那一句说明 */
+    const headParts = (wrapper: ReturnType<typeof mount>) =>
+      wrapper
+        .find('.wb-step-source')
+        .findAll('span')
+        .map((item) => item.text().replace(/\s+/g, ' ').trim())
+
+    const fallback = mountDetail({
+      source: 'llm',
+      sourceMeta: { usedLlm: false, fallback: true, reused: false },
+    })
+    expect(headParts(fallback)).toEqual(['规则顶上', '· 问过模型但没答上，按规则算的力'])
+    fallback.unmount()
+
+    const stale = mountDetail({
+      source: 'llm',
+      sourceMeta: {
+        usedLlm: false,
+        fallback: true,
+        reused: false,
+        model: 'stub-model',
+        providerId: 'minimax',
+      },
+    })
+    expect(headParts(stale)).toEqual(['LLM 旧值', '· 模型这次没答上，用的是更早一次它出的力'])
+    expect(stale.text()).toContain('MiniMax / stub-model')
+    stale.unmount()
+
+    const reused = mountDetail({ source: 'llm', sourceMeta: { reused: true } })
+    expect(headParts(reused)).toEqual(['LLM 沿用', '· 没有重新问模型，沿用上一次决策的力'])
+    reused.unmount()
+
+    // 模型这次出的：只写叫法，不补一句废话
+    const fresh = mountDetail({ source: 'llm', sourceMeta: { usedLlm: true } })
+    expect(headParts(fresh)).toEqual(['LLM'])
+    expect(fresh.find('[data-testid="wb-step-source-note"]').exists()).toBe(false)
+    fresh.unmount()
+  })
+
   it('被拒的一步：结果写被拒、物理没有推进，错误码翻成白话', () => {
     const wrapper = mountDetail({
       applied: false,

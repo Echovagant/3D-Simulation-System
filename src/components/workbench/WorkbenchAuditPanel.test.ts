@@ -74,6 +74,10 @@ const snapshotAt = (x: number): GymObservation => {
 const rowAt = (id: number, x: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogItem =>
   row(id, { hasSnapshot: true, agentPosition: { x, y: 0.5, z: 0 }, ...overrides })
 
+/** 一串行：行号从 1 起，步号 0 起 */
+const rowsOf = (count: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogItem[] =>
+  Array.from({ length: count }, (_, index) => row(index + 1, { stepIndex: index, ...overrides }))
+
 const jsonResponse = (body: unknown, status = 200): Response =>
   ({
     ok: status >= 200 && status < 300,
@@ -492,6 +496,68 @@ describe('WorkbenchAuditPanel', () => {
     expect((source.element as HTMLSelectElement).value).toBe('all')
     expect((status.element as HTMLSelectElement).value).toBe('all')
     expect(store.viewedStepId).toBe(2)
+
+    wrapper.unmount()
+  })
+
+  it('LLM 路线上的步分清是谁定的：规则顶上的不标成 LLM，筛选也按这个分', async () => {
+    const logs = [
+      row(1, {
+        source: 'llm',
+        sourceMeta: { usedLlm: true, fallback: false, reused: false, model: 'stub-model' },
+      }),
+      row(2, { source: 'llm', sourceMeta: { usedLlm: false, fallback: false, reused: true } }),
+      row(3, {
+        source: 'llm',
+        sourceMeta: { usedLlm: false, fallback: true, reused: false, model: 'stub-model' },
+      }),
+      row(4, { source: 'llm', sourceMeta: { usedLlm: false, fallback: true, reused: false } }),
+    ]
+    const { wrapper } = mountWithLogs(logs)
+    const source = wrapper.find('select[aria-label="来源过滤"]')
+
+    // 最新在最上；这一栏窄，只放短叫法，完整的一句话在悬停提示里
+    const cells = wrapper.findAll('.wb-source-text')
+    expect(cells.map((item) => item.text())).toEqual(['规则顶上', 'LLM 旧值', 'LLM 沿用', 'LLM'])
+    expect(cells.map((item) => item.attributes('title'))).toEqual([
+      '问过模型但没答上，按规则算的力',
+      '模型这次没答上，用的是更早一次它出的力',
+      '没有重新问模型，沿用上一次决策的力',
+      '这一步的力是模型这次出的',
+    ])
+    expect(source.findAll('option').map((item) => item.text())).toEqual([
+      '全部来源',
+      'LLM',
+      'LLM 沿用',
+      'LLM 旧值',
+      '规则顶上',
+    ])
+
+    // 筛「规则顶上」只剩那一步；筛「LLM」只剩模型这次出的那一步
+    await source.setValue('rule-fallback')
+    expect(rowTexts(wrapper)).toHaveLength(1)
+    expect(rowTexts(wrapper)[0]).toContain('R0·S3')
+    await source.setValue('llm')
+    expect(rowTexts(wrapper)).toHaveLength(1)
+    expect(rowTexts(wrapper)[0]).toContain('R0·S0')
+
+    wrapper.unmount()
+  })
+
+  it('模型一次都没答上的整局运行：300 行都写规则顶上，来源筛选里没有「LLM」这一项', () => {
+    const { wrapper } = mountWithLogs(
+      rowsOf(300, {
+        source: 'llm',
+        sourceMeta: { usedLlm: false, fallback: true, reused: false },
+      }),
+    )
+
+    const cells = wrapper.findAll('.wb-source-text')
+    expect(cells).toHaveLength(300)
+    expect(new Set(cells.map((item) => item.text()))).toEqual(new Set(['规则顶上']))
+    expect(
+      wrapper.findAll('select[aria-label="来源过滤"] option').map((item) => item.text()),
+    ).toEqual(['全部来源', '规则顶上'])
 
     wrapper.unmount()
   })

@@ -97,8 +97,13 @@
                 <span v-if="stateText(item)" class="wb-state-text" :class="stateOf(item)">
                   {{ stateText(item) }}
                 </span>
-                <!-- 正常施加的行写来源：人工 / LLM / 规则 / 外部；旧行没记 -->
-                <span v-else class="wb-source-text">{{ sourceLabel(item.source) }}</span>
+                <!--
+                  正常施加的行写这一步的力是谁定的：人工 / LLM / LLM 沿用 / LLM 旧值 / 规则顶上 / 规则 / 外部；
+                  旧行没记。这一栏窄，只放得下短叫法，完整的一句话放在悬停提示里
+                -->
+                <span v-else class="wb-source-text" :title="sourceNote(item)">
+                  {{ sourceLabel(item) }}
+                </span>
               </td>
               <td class="wb-num-col">{{ formatForce(item.forceX) }}, {{ formatForce(item.forceZ) }}</td>
               <td class="wb-num-col">{{ item.distance === null ? '—' : formatNum(item.distance) }}</td>
@@ -137,7 +142,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { GymStepLogItem } from '@/services/api/gymWorkbench'
-import { sourceLabel, type StepSnapshotState } from '@/services/gym/stepTrace'
+import { sourceLabel, sourceNote, type StepSnapshotState } from '@/services/gym/stepTrace'
 import WorkbenchStepDetail from './WorkbenchStepDetail.vue'
 
 /**
