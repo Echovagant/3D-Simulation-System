@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import WorkbenchAuditPanel from './WorkbenchAuditPanel.vue'
 import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
-import type { GymStepLogItem } from '@/services/api/gymWorkbench'
+import type { GymObservation, GymStepLogItem } from '@/services/api/gymWorkbench'
 
 /**
  * 审计流面板：表格化后的读法。
@@ -92,7 +92,7 @@ describe('WorkbenchAuditPanel', () => {
 
     expect(wrapper.findAll('th').map((item) => item.text())).toEqual([
       '步',
-      '结果',
+      '结果/来源',
       '力 (X, Z)',
       '距离 m',
       'reward',
@@ -141,26 +141,26 @@ describe('WorkbenchAuditPanel', () => {
     empty.wrapper.unmount()
   })
 
-  it('点一行展开详情：时间、力上限、耗时；被拒的行把错误码翻成白话', async () => {
-    const { wrapper } = mountWithLogs()
-    expect(wrapper.find('.wb-log-detail').exists()).toBe(false)
+  it('点一行 = 选中那一步：一次只选一行，再点一次取消；表格里不内嵌详情', async () => {
+    const { store, wrapper } = mountWithLogs()
+    expect(wrapper.findAll('.wb-log-row.open')).toHaveLength(0)
 
-    const rejected = wrapper.findAll('.wb-log-row')[2]
-    await rejected.trigger('click')
+    // 第 2 步（下标 2）被拒
+    await wrapper.findAll('.wb-log-row')[2].trigger('click')
+    expect(store.viewedStepId).toBe(3)
+    expect(wrapper.findAll('.wb-log-row.open').map((item) => item.text())).toEqual([
+      expect.stringContaining('R0·S2'),
+    ])
 
-    const detail = wrapper.find('.wb-log-detail')
-    expect(detail.exists()).toBe(true)
-    expect(detail.text()).toContain('力上限')
-    expect(detail.text()).toContain('30 N')
-    expect(detail.text()).toContain('12 ms')
-    expect(detail.text()).toContain('gym_force_out_of_range')
-    expect(detail.text()).toContain('把力调到上限以内再发')
-
-    // 一次只展开一行；再点一次收起
+    // 一次只选一行
     await wrapper.findAll('.wb-log-row')[0].trigger('click')
-    expect(wrapper.findAll('.wb-log-detail')).toHaveLength(1)
-    expect(wrapper.find('.wb-log-detail').text()).not.toContain('gym_force_out_of_range')
+    expect(store.viewedStepId).toBe(5)
+    expect(wrapper.findAll('.wb-log-row.open')).toHaveLength(1)
+    // 再点一次取消选中，回到跟随最新
     await wrapper.findAll('.wb-log-row')[0].trigger('click')
+    expect(store.viewedStepId).toBeNull()
+    expect(wrapper.findAll('.wb-log-row.open')).toHaveLength(0)
+    // 详情停靠在视口旁边（由页面负责），这张窄表里不内嵌展开
     expect(wrapper.find('.wb-log-detail').exists()).toBe(false)
 
     wrapper.unmount()
@@ -187,20 +187,20 @@ describe('WorkbenchAuditPanel', () => {
     few.wrapper.unmount()
   })
 
-  it('点图表跳到那一步：按横向位置找到最近的行并展开', async () => {
-    const { wrapper } = mountWithLogs()
+  it('点图表跳到那一步：按横向位置找到最近的行并选中', async () => {
+    const { store, wrapper } = mountWithLogs()
     const chart = wrapper.find('.wb-spark')
     chart.element.getBoundingClientRect = () =>
       ({ left: 100, top: 0, right: 400, bottom: 120, width: 300, height: 120 }) as DOMRect
 
     await chart.trigger('click', { clientX: 400 })
     expect(wrapper.find('.wb-log-row.open').text()).toContain('R0·S4')
-    expect(wrapper.find('.wb-log-detail').text()).toContain('时间')
+    expect(store.viewedStepId).toBe(5)
 
     await chart.trigger('click', { clientX: 100 })
     expect(wrapper.find('.wb-log-row.open').text()).toContain('R0·S0')
 
-    // 筛选状态下点到一个被筛掉的步：先恢复「全部结果」再展开
+    // 筛选状态下点到一个被筛掉的步：先恢复「全部结果」再选中
     await wrapper.find('select[aria-label="结果过滤"]').setValue('rejected')
     await chart.trigger('click', { clientX: 100 })
     expect((wrapper.find('select[aria-label="结果过滤"]').element as HTMLSelectElement).value).toBe('all')
@@ -222,6 +222,88 @@ describe('WorkbenchAuditPanel', () => {
     await flushPromises()
     expect(store.auditPaused).toBe(false)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  /** 某一步之后球在 x 米处的快照（单智能体，目标在 (5, 0)） */
+  const snapshotAt = (x: number): GymObservation => {
+    const body = { uuid: 'agent-1', position: { x, y: 0.5, z: 0 }, velocity: { x: 1, y: 0, z: 0 } }
+    return {
+      agent: body,
+      agents: [{ ...body, target: { x: 5, z: 0 }, distance: 5 - x, done: false }],
+      objects: [body],
+      target: { x: 5, z: 0 },
+      step: 1,
+      maxSteps: 300,
+      distance: 5 - x,
+    }
+  }
+
+  it('来源写在结果列：人工 / LLM / 规则 / 外部；旧行写未记录，被拒与终局仍写结果', () => {
+    const { wrapper } = mountWithLogs([
+      row(1, { source: 'manual' }),
+      row(2, { source: 'llm', sourceMeta: { model: 'stub-model' } }),
+      row(3, { source: 'rule', sourceMeta: { policyId: 'constant' } }),
+      row(4, { source: 'client' }),
+      row(5, { source: null }),
+      row(6, { applied: false, source: 'manual', distance: null, reward: null }),
+    ])
+
+    expect(wrapper.findAll('.wb-source-text').map((item) => item.text())).toEqual([
+      '未记录',
+      '外部',
+      '规则',
+      'LLM',
+      '人工',
+    ])
+    // 最新在最上：被拒的那一行照旧写「被拒」，不给它塞来源
+    expect(rowTexts(wrapper)[0]).toContain('被拒')
+    expect(rowTexts(wrapper)[0]).not.toContain('人工')
+
+    wrapper.unmount()
+  })
+
+  it('点一行 = 回看那一步：视口切到那一步的快照，说清在第几步，能回到最新', async () => {
+    const logs = [
+      row(1, { source: 'manual', snapshot: snapshotAt(0.2) }),
+      row(2, { source: 'manual', snapshot: snapshotAt(0.6) }),
+      row(3, { source: 'manual', snapshot: snapshotAt(1.1) }),
+    ]
+    const { store, wrapper } = mountWithLogs(logs)
+    const latest = snapshotAt(1.1)
+    store.lastObservation = latest
+    expect(store.viewportObservation).toStrictEqual(latest)
+    expect(wrapper.find('[data-testid="wb-replay-line"]').exists()).toBe(false)
+
+    // 点中间那一行（最新在最上 → 下标 1）
+    await wrapper.findAll('.wb-log-row')[1].trigger('click')
+
+    expect(store.viewedStepId).toBe(2)
+    expect(store.viewportObservation).toStrictEqual(logs[1].snapshot)
+    expect(store.viewportHud).toMatchObject({ stepIndex: 1, replaying: true, hasSnapshot: true })
+    const line = wrapper.find('[data-testid="wb-replay-line"]').text()
+    expect(line).toContain('回看 R0·S1')
+    expect(line).toContain('之后又有 1 步')
+
+    await wrapper.find('.wb-resume-btn').trigger('click')
+
+    expect(store.viewedStepId).toBeNull()
+    expect(store.viewportObservation).toStrictEqual(latest)
+    expect(wrapper.find('[data-testid="wb-replay-line"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('旧行没有快照：回看时不拿最新观测冒充，如实说没有快照', async () => {
+    const { store, wrapper } = mountWithLogs([row(1), row(2, { snapshot: snapshotAt(0.5) })])
+    store.lastObservation = snapshotAt(0.5)
+
+    await wrapper.findAll('.wb-log-row')[1].trigger('click')
+
+    expect(store.viewportObservation).toBeNull()
+    expect(store.viewportHud).toMatchObject({ replaying: true, hasSnapshot: false })
+    expect(wrapper.find('[data-testid="wb-replay-line"]').text()).toContain('没有快照')
 
     wrapper.unmount()
   })

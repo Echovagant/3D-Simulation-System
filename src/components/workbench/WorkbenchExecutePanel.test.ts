@@ -118,8 +118,8 @@ describe('WorkbenchExecutePanel 多 Agent 协同', () => {
     store.lastObservation = observation
     store.lastTeamRun = {
       proposals: [
-        { uuid: 'agent-1', action: { forceX: 5, forceZ: 0 } },
-        { uuid: 'agent-2', action: { forceX: -4, forceZ: 0.5 } },
+        { uuid: 'agent-1', action: { forceX: 5, forceZ: 0 }, provenance: { kind: 'llm' } },
+        { uuid: 'agent-2', action: { forceX: -4, forceZ: 0.5 }, provenance: { kind: 'llm' } },
       ],
       references: [{ id: 1, title: '力控经验' }],
       executed: true,

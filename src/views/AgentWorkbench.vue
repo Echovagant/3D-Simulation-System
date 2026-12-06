@@ -3,7 +3,34 @@
     <!-- 顶部工具条：full-bleed 工作台没有全局顶栏，标题与状态自己扛 -->
     <div class="workbench-toolbar">
       <div class="toolbar-title">Agent 评测台</div>
-      <span class="toolbar-hint">
+      <!-- 选中会话后顶栏是状态条：回合、步数、距离、上一步是谁定的；没选会话时才放说明 -->
+      <template v-if="store.currentSession">
+        <dl class="toolbar-readouts" data-testid="wb-toolbar-readouts">
+          <div class="toolbar-readout">
+            <dt>回合</dt>
+            <dd>R{{ store.logs.at(-1)?.roundIndex ?? 0 }}</dd>
+          </div>
+          <div class="toolbar-readout">
+            <dt>步数</dt>
+            <dd>
+              {{ store.lastObservation?.step ?? store.currentSession.step }} /
+              {{ store.lastObservation?.maxSteps ?? store.currentSession.maxSteps }}
+            </dd>
+          </div>
+          <div class="toolbar-readout">
+            <dt>距离</dt>
+            <dd>{{ store.lastObservation ? `${store.lastObservation.distance.toFixed(2)} m` : '—' }}</dd>
+          </div>
+          <div v-if="store.lastActionSource" class="toolbar-readout">
+            <dt>上一步</dt>
+            <dd>{{ store.lastActionSource === 'llm' ? 'LLM 决策' : '人工输入' }}</dd>
+          </div>
+        </dl>
+        <span v-if="store.isReplaying" class="toolbar-note">
+          视口在回看 R{{ store.viewedStep?.roundIndex }}·S{{ store.viewedStep?.stepIndex }}
+        </span>
+      </template>
+      <span v-else class="toolbar-hint">
         Gym 会话式环境：建会话 → 发动作 → 看审计流。会话是内存态，后端重启即清空；记忆按 owner 分区，可从审计提炼失败模式。
       </span>
       <button type="button" class="toolbar-action" @click="batchDialogOpen = true">
@@ -22,7 +49,21 @@
       </div>
       <div class="pane pane-center">
         <div class="center-viewport">
-          <WorkbenchViewport :scene="store.currentScene" :observation="store.lastObservation" />
+          <!-- 观测、读数、轨迹都从 store 取：跟随最新时是最新观测，回看时是那一步的快照 -->
+          <WorkbenchViewport
+            :scene="store.currentScene"
+            :observation="store.viewportObservation"
+            :hud="store.viewportHud"
+            :trail="store.viewportTrail"
+          />
+          <!-- 回看某一步时，这一步的详情停靠在视口右边：画面和说明并排看 -->
+          <WorkbenchStepDetail
+            v-if="store.viewedStep"
+            class="center-step-detail"
+            :row="store.viewedStep"
+            closable
+            @close="deselectStep"
+          />
         </div>
         <div class="center-execute">
           <WorkbenchExecutePanel />
@@ -72,12 +113,18 @@ import WorkbenchSessionPanel from '@/components/workbench/WorkbenchSessionPanel.
 import WorkbenchExecutePanel from '@/components/workbench/WorkbenchExecutePanel.vue'
 import WorkbenchAuditPanel from '@/components/workbench/WorkbenchAuditPanel.vue'
 import WorkbenchViewport from '@/components/workbench/WorkbenchViewport.vue'
+import WorkbenchStepDetail from '@/components/workbench/WorkbenchStepDetail.vue'
 import MemoryPanel from '@/components/workbench/MemoryPanel.vue'
 import KnowledgePanel from '@/components/workbench/KnowledgePanel.vue'
 import BatchEvaluationDialog from '@/components/workbench/BatchEvaluationDialog.vue'
 import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
 
 const store = useGymWorkbenchStore()
+
+/** 收起步详情：取消选中那一行，视口回到跟随最新 */
+const deselectStep = (): void => {
+  store.viewStep(null)
+}
 
 /** 批量评测弹窗开关（弹窗内部自己管理套件/结果状态） */
 const batchDialogOpen = ref(false)
@@ -132,6 +179,44 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.toolbar-readouts {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 0;
+  overflow: hidden;
+}
+
+.toolbar-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.toolbar-readout dt {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.toolbar-readout dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar-note {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--accent);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .toolbar-status {
@@ -194,7 +279,9 @@ onUnmounted(() => {
   gap: 10px;
 }
 
+/* 视口与停靠的步详情左右并排：详情占一栏，画布让出宽度而不是被盖住 */
 .center-viewport {
+  display: flex;
   flex: 0 0 54%;
   min-height: 220px;
   overflow: hidden;
@@ -207,6 +294,20 @@ onUnmounted(() => {
    * 让这一块不参与外层的宽度计算，宽度只由布局决定，画布跟着容器走。
    */
   contain: inline-size;
+}
+
+.center-viewport > .wb-viewport {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.center-step-detail {
+  flex: 0 0 232px;
+  margin: 8px 0;
+  padding: 8px 10px 8px 12px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
 }
 
 .center-execute {

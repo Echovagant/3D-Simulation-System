@@ -67,7 +67,7 @@
         <thead>
           <tr>
             <th scope="col">步</th>
-            <th scope="col">结果</th>
+            <th scope="col" title="被拒 / 终局 / 截断写结果，其余写这一步的力是谁定的">结果/来源</th>
             <th scope="col" class="wb-num-col" title="这一步施加的力：X 方向, Z 方向，单位牛">力 (X, Z)</th>
             <th scope="col" class="wb-num-col">距离 m</th>
             <th scope="col" class="wb-num-col">reward</th>
@@ -93,35 +93,16 @@
                 <span v-if="stateText(item)" class="wb-state-text" :class="stateOf(item)">
                   {{ stateText(item) }}
                 </span>
+                <!-- 正常施加的行写来源：人工 / LLM / 规则 / 外部；旧行没记 -->
+                <span v-else class="wb-source-text">{{ sourceLabel(item.source) }}</span>
               </td>
               <td class="wb-num-col">{{ formatForce(item.forceX) }}, {{ formatForce(item.forceZ) }}</td>
               <td class="wb-num-col">{{ item.distance === null ? '—' : formatNum(item.distance) }}</td>
               <td class="wb-num-col">{{ item.reward === null ? '—' : formatNum(item.reward) }}</td>
             </tr>
-            <tr v-if="expandedId === item.id" class="wb-log-detail">
+            <tr v-if="expandable && expandedId === item.id" class="wb-log-detail">
               <td colspan="5">
-                <dl class="wb-detail-list">
-                  <div class="wb-detail-row">
-                    <dt>时间</dt>
-                    <dd>{{ formatTime(item.ts) }}</dd>
-                  </div>
-                  <div v-if="item.agentUuid" class="wb-detail-row">
-                    <dt>智能体</dt>
-                    <dd>{{ shortAgent(item.agentUuid) }}</dd>
-                  </div>
-                  <div class="wb-detail-row">
-                    <dt>力上限</dt>
-                    <dd>{{ formatForce(item.forceLimit) }} N</dd>
-                  </div>
-                  <div class="wb-detail-row">
-                    <dt>后端耗时</dt>
-                    <dd>{{ item.latencyMs }} ms</dd>
-                  </div>
-                </dl>
-                <p v-if="item.errorCode" class="wb-detail-error">
-                  <span class="wb-detail-code">{{ item.errorCode }}</span>
-                  {{ explainErrorCode(item.errorCode) }}
-                </p>
+                <WorkbenchStepDetail :row="item" />
               </td>
             </tr>
           </template>
@@ -134,6 +115,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { GymStepLogItem } from '@/services/api/gymWorkbench'
+import { sourceLabel } from '@/services/gym/stepTrace'
+import WorkbenchStepDetail from './WorkbenchStepDetail.vue'
 
 /**
  * 一步动作的轨迹：距离曲线 + reward 柱 + 审计表格。
@@ -141,17 +124,27 @@ import type { GymStepLogItem } from '@/services/api/gymWorkbench'
  * 只负责显示，不拉数据、不轮询——数据从哪来、要不要暂停刷新，由用它的地方决定
  * （评测台的审计流面板，或批量评测结果里某一次 run 的回看）。
  * 行的顺序照传入的样子渲染；曲线按时间先后画。
+ * 选中的行下面可以内嵌这一步的只读详情（WorkbenchStepDetail）；不要内嵌时关掉 expandable。
  */
-const props = defineProps<{
-  /** 表格里的行（调用方决定最新在上还是在下） */
-  rows: GymStepLogItem[]
-  /** 画曲线用的完整序列，按时间先后；不给就按 rows 画 */
-  series?: GymStepLogItem[]
-  /** 展开详情的那一行；null = 都收起 */
-  expandedId: number | null
-  /** 一行都没有时的话 */
-  emptyText?: string
-}>()
+// 布尔入参不传时 Vue 会把它当成 false，所以默认值必须写在 withDefaults 里，不能用 ?? 兜
+const props = withDefaults(
+  defineProps<{
+    /** 表格里的行（调用方决定最新在上还是在下） */
+    rows: GymStepLogItem[]
+    /** 画曲线用的完整序列，按时间先后；不给就按 rows 画 */
+    series?: GymStepLogItem[]
+    /** 选中的那一行（高亮；内嵌详情展开的也是它）；null = 没有选中 */
+    expandedId: number | null
+    /** 一行都没有时的话 */
+    emptyText?: string
+    /**
+     * 选中的行下面要不要内嵌展开详情。默认展开；调用方自己另有地方显示详情时关掉
+     * （评测台把它停靠在视口旁边，右栏表格窄，展开会被挤到折叠线以下）
+     */
+    expandable?: boolean
+  }>(),
+  { expandable: true },
+)
 
 const emit = defineEmits<{
   /** 点了某一行：展开 / 收起由调用方决定 */
@@ -185,33 +178,12 @@ const stateText = (item: RowLike): string => {
   return ''
 }
 
-const formatTime = (ts: string): string => {
-  const date = new Date(ts)
-  if (Number.isNaN(date.getTime())) return ts
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
-
-const shortAgent = (uuid: string): string => (uuid.length > 12 ? `${uuid.slice(0, 12)}…` : uuid)
-
 const formatNum = (value: number): string =>
   Number.isFinite(value) ? value.toFixed(2) : String(value)
 
 /** 力是整数或半牛级别的数：最多留两位小数，不补零（15 而不是 15.00） */
 const formatForce = (value: number): string =>
   Number.isFinite(value) ? String(Number(value.toFixed(2))) : String(value)
-
-/** 被拒原因的白话说明：错误码是后端的，这里翻成「为什么、怎么办」 */
-const ERROR_EXPLANATIONS: Record<string, string> = {
-  gym_force_out_of_range:
-    '力超过了这个智能体的力上限（30 × 质量），后端没有施加。把力调到上限以内再发；带数字的原文见当次的修复指令。',
-  gym_agent_done: '这个智能体已经完成（进圈或坠落），不能再施力。重置回合后重新开始。',
-  gym_step_failed: '物理推进时出错，这一步没有生效。',
-  gym_agent_invalid_mass: '智能体的质量不是正数，算不出力上限。',
-}
-
-const explainErrorCode = (code: string | null): string =>
-  code ? (ERROR_EXPLANATIONS[code] ?? '后端拒绝了这一步。') : ''
 
 /** 图表画布：上面一段画距离曲线，最下面一条留给「被拒」的红杠；reward 柱单独一条 */
 const SPARK = { width: 300, top: 4, bottom: 44, rewardBase: 10, rewardMax: 8 } as const
@@ -451,7 +423,7 @@ const onChartClick = (event: MouseEvent): void => {
 }
 
 .wb-col-state {
-  width: 52px;
+  width: 62px;
 }
 
 /* 力这一列吃剩余宽度；两列数值列按 12px 等宽字体的最长内容定 */
@@ -569,6 +541,11 @@ const onChartClick = (event: MouseEvent): void => {
   color: var(--accent-2);
 }
 
+.wb-source-text {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 .wb-log-empty {
   padding: 10px 4px;
   color: var(--text-3);
@@ -580,42 +557,5 @@ const onChartClick = (event: MouseEvent): void => {
   background-color: var(--bg-panel);
   border-left: 3px solid var(--accent);
   white-space: normal;
-}
-
-.wb-detail-list {
-  margin: 0;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 10px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.wb-detail-row {
-  display: contents;
-}
-
-.wb-detail-row dt {
-  color: var(--text-3);
-}
-
-.wb-detail-row dd {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-1);
-}
-
-.wb-detail-error {
-  margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-2);
-}
-
-.wb-detail-code {
-  margin-right: 6px;
-  font-family: var(--font-mono);
-  color: var(--danger);
 }
 </style>

@@ -318,6 +318,83 @@ describe('gymWorkbenchStore', () => {
     expect(store.stepError).toContain('本回合已结束')
   })
 
+  /** 审计行上的快照：球在 x 米处（单智能体，目标在 (3, 0)） */
+  const snapshotAt = (x: number) => ({
+    ...observation,
+    agent: { ...observation.agent, position: { x, y: 1, z: 0 } },
+    objects: [{ uuid: 'agent-1', position: { x, y: 1, z: 0 }, velocity: { x: 0, y: 0, z: 0 } }],
+    step: 1,
+    distance: 3 - x,
+  })
+
+  /** 直接选中会话并放入审计行（不走 createSession：它的异步拉日志会盖掉这里放的数据） */
+  const sessionWithLogs = (logs: GymStepLogItem[]) => {
+    installFetch()
+    const store = useGymWorkbenchStore()
+    store.currentSessionId = 'sess-1'
+    store.lastObservation = { ...observation, step: 2, distance: 1 }
+    store.logs = logs
+    return store
+  }
+
+  it('手动发的动作在审计行里记为人工', async () => {
+    const fetchMock = installFetch()
+    const store = useGymWorkbenchStore()
+    await store.createSession({ scene: { objects: [{}] } })
+
+    await store.stepCurrent(5, 0)
+
+    const stepCall = fetchMock.mock.calls.find(
+      ([input, init]) => String(input).includes('/step') && init?.method === 'POST',
+    )
+    const body = JSON.parse(String(stepCall?.[1]?.body)) as { source: { kind: string } }
+    expect(body.source).toEqual({ kind: 'manual' })
+  })
+
+  it('回看某一步：视口画那一步的快照、读数与轨迹跟着走；自己发动作后回到最新', async () => {
+    const store = sessionWithLogs([
+      logItem({ id: 1, snapshot: snapshotAt(0.2) }),
+      // 旧行：没有快照，轨迹线跳过它
+      logItem({ id: 2, stepIndex: 1 }),
+      logItem({ id: 3, stepIndex: 2, snapshot: snapshotAt(0.9) }),
+    ])
+    expect(store.isReplaying).toBe(false)
+    expect(store.viewportObservation).toStrictEqual(store.lastObservation)
+    expect(store.viewportHud).toMatchObject({ roundIndex: 0, stepIndex: 2, replaying: false })
+    expect(store.viewportTrail).toEqual([
+      { x: 0.2, y: 0.04, z: 0 },
+      { x: 0.9, y: 0.04, z: 0 },
+    ])
+
+    store.viewStep(1)
+
+    expect(store.isReplaying).toBe(true)
+    expect(store.viewportObservation).toStrictEqual(snapshotAt(0.2))
+    expect(store.viewportHud).toMatchObject({ stepIndex: 0, replaying: true, hasSnapshot: true })
+    expect(store.newerStepCount).toBe(2)
+    // 轨迹只画到正在看的那一步
+    expect(store.viewportTrail).toEqual([{ x: 0.2, y: 0.04, z: 0 }])
+
+    // 自己发了动作：结束回看
+    await store.stepCurrent(5, 0)
+    expect(store.viewedStepId).toBeNull()
+    expect(store.viewportObservation).toStrictEqual(store.lastObservation)
+  })
+
+  it('回看旧行：没有快照就不画，如实标出来；换会话后不再回看', () => {
+    const store = sessionWithLogs([logItem({ id: 1 }), logItem({ id: 2, stepIndex: 1 })])
+
+    store.viewStep(1)
+
+    expect(store.viewportObservation).toBeNull()
+    expect(store.viewportHud).toMatchObject({ replaying: true, hasSnapshot: false })
+    expect(store.viewportTrail).toEqual([])
+
+    store.selectSession('sess-2')
+    expect(store.viewedStepId).toBeNull()
+    expect(store.isReplaying).toBe(false)
+  })
+
   it('reset 成功：参数回显与观测刷新', async () => {
     installFetch()
     const store = useGymWorkbenchStore()
@@ -550,6 +627,37 @@ describe('gymWorkbenchStore', () => {
       expect(store.lastProposal?.executed).toBe(true)
     })
 
+    it('LLM 提议的 step 带上模型、提示词版本、收窄前的力、用量与原话', async () => {
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      await store.createSession({ scene: { objects: [{}] } })
+      vi.spyOn(useLlmStore(), 'invoke').mockResolvedValue({
+        ok: true,
+        content: '{"forceX": 30, "forceZ": 0}',
+        error: '',
+        usage: { promptTokens: 31, completionTokens: 7 },
+      })
+
+      await store.autoDecide()
+
+      const stepCall = fetchMock.mock.calls.find(
+        ([input, init]) => String(input).includes('/step') && init?.method === 'POST',
+      )
+      const body = JSON.parse(String(stepCall?.[1]?.body)) as {
+        source: Record<string, unknown>
+      }
+      expect(body.source).toMatchObject({
+        kind: 'llm',
+        clamped: true,
+        clampedFrom: { x: 30, z: 0 },
+        raw: '{"forceX": 30, "forceZ": 0}',
+        promptTokens: 31,
+        completionTokens: 7,
+      })
+      expect(body.source.promptVersion).toMatch(/^force-decision@[0-9a-f]{12}$/)
+      expect(store.lastProposal?.promptVersion).toBe(body.source.promptVersion)
+    })
+
     it('畸形输出：decisionError 如实报，不发 step、不静默降级', async () => {
       const fetchMock = installFetch()
       const store = useGymWorkbenchStore()
@@ -633,10 +741,15 @@ describe('gymWorkbenchStore', () => {
 
       expect(ok).toBe(true)
       expect(invoke).toHaveBeenCalledTimes(2)
-      expect(store.lastTeamRun?.proposals).toEqual([
+      expect(
+        store.lastTeamRun?.proposals.map(({ uuid, action }) => ({ uuid, action })),
+      ).toEqual([
         { uuid: 'agent-1', action: { forceX: 5, forceZ: 0 } },
         { uuid: 'agent-2', action: { forceX: -4, forceZ: 0 } },
       ])
+      // 每个智能体那次提议都留了档：是 LLM 出的、哪版提示词、原话是什么
+      expect(store.lastTeamRun?.proposals.map((item) => item.provenance.kind)).toEqual(['llm', 'llm'])
+      expect(store.lastTeamRun?.proposals[0].provenance.raw).toBe('{"forceX": 5, "forceZ": 0}')
       expect(store.lastTeamRun?.executed).toBe(true)
       expect(store.lastActionSource).toBe('llm')
 
@@ -649,11 +762,14 @@ describe('gymWorkbenchStore', () => {
       expect(batchCall).toBeDefined()
       const body = JSON.parse(String(batchCall?.[1]?.body)) as {
         actions: Array<{ agentUuid: string; forceX: number; forceZ: number }>
+        source: { kind: string; clamped: boolean }
       }
       expect(body.actions).toEqual([
         { agentUuid: 'agent-1', forceX: 5, forceZ: 0 },
         { agentUuid: 'agent-2', forceX: -4, forceZ: 0 },
       ])
+      // 一批动作共用一个来源
+      expect(body.source).toMatchObject({ kind: 'llm', clamped: false })
     })
 
     it('协同里任一提议失败：整队不动，错误指明是哪个智能体', async () => {

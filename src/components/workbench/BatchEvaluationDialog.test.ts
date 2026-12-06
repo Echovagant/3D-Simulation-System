@@ -351,6 +351,14 @@ describe('BatchEvaluationDialog', () => {
     expect(steps[1]).toContain('被拒')
     expect(steps[2]).toContain('R0·S2')
     expect(steps[2]).toContain('终局')
+
+    // 评测结果里没有视口：选中一行时，这一步的详情内嵌在这一行下面
+    expect(wrapper.find('.bev-trail-panel .wb-log-detail').exists()).toBe(false)
+    await trail.findAll('.wb-log-row')[0].trigger('click')
+    const inline = wrapper.find('.bev-trail-panel .wb-log-detail')
+    expect(inline.exists()).toBe(true)
+    expect(inline.text()).toContain('这一步之后')
+    expect(inline.text()).toContain('动作来源')
     expect(buttons[0].text()).toBe('收起轨迹')
 
     // 再点一次收起

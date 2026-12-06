@@ -28,6 +28,7 @@ import {
   type GymSessionSummary,
   type GymStepLogItem,
   type GymStepResponse,
+  type GymStepSource,
 } from '@/services/api/gymWorkbench'
 import {
   consolidateMemory as consolidateMemoryApi,
@@ -40,6 +41,7 @@ import {
   type MemoryItem,
 } from '@/services/api/memory'
 import { listKnowledge } from '@/services/api/knowledge'
+import { provenanceOfProposal, trailPoints, type TrailPoint } from '@/services/gym/stepTrace'
 import {
   buildGymDecisionMessages,
   buildGymDecisionSnapshot,
@@ -75,6 +77,10 @@ export interface GymProposalRecord {
   references: Array<{ id: number; title: string }>
   /** 是否已经送进执行面（送了但 422/网络失败也算送过，executed 为 false） */
   executed: boolean
+  /** 托管通道的 token 用量（自带 Key 直连时没有） */
+  usage?: { promptTokens?: number; completionTokens?: number }
+  /** 这次用的提示词版本（正文的内容哈希） */
+  promptVersion?: string
 }
 
 /** 多智能体协同的一轮：每个智能体的动作 + 共享资料引用 + 是否已执行 */
@@ -82,6 +88,8 @@ export interface GymTeamRun {
   proposals: Array<{
     uuid: string
     action: { forceX: number; forceZ: number }
+    /** 这个智能体那次提议的留档：模型、提示词版本、是否收窄、原话 */
+    provenance: GymStepSource
   }>
   references: Array<{ id: number; title: string }>
   executed: boolean
@@ -107,6 +115,17 @@ export interface GymProposalContext {
 export type GymProposalContextResult =
   | { ok: true; context: GymProposalContext }
   | { ok: false; error: string }
+
+/** 视口左上角的读数：第几回合、第几步、离目标多远 */
+export interface ViewportHud {
+  roundIndex: number
+  stepIndex: number
+  distance: number | null
+  /** 正在回看历史的一步，不是最新 */
+  replaying: boolean
+  /** 这一步有没有快照可画（补留档之前写的行没有） */
+  hasSnapshot: boolean
+}
 
 /**
  * 把异常翻译成一句能直接显示的话。
@@ -149,6 +168,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   const logRoundFilter = ref<number | undefined>(undefined)
   /** 审计流暂停刷新：用户要看某几行时不被轮询打断；恢复时立刻拉一次最新 */
   const auditPaused = ref(false)
+  /** 正在回看的审计行 id：视口画那一步的快照；null = 跟随最新 */
+  const viewedStepId = ref<number | null>(null)
   /** 正在提交动作 */
   const stepping = ref(false)
   /** 最近一次执行的决策来源（null = 本次选中会话还没发过动作） */
@@ -192,6 +213,53 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   /** 当前会话的摘要（列表里找得到才给） */
   const currentSession = computed<GymSessionSummary | null>(
     () => sessions.value.find((item) => item.sessionId === currentSessionId.value) ?? null,
+  )
+  /** 回看的那一行；日志刷新后它不在列表里了（换过滤、换会话）就当没在回看 */
+  const viewedStep = computed<GymStepLogItem | null>(
+    () => logs.value.find((item) => item.id === viewedStepId.value) ?? null,
+  )
+  const isReplaying = computed(() => viewedStep.value !== null)
+  /** 视口该画的观测：回看时是那一步的快照；旧行没有快照就给 null，不拿最新观测冒充 */
+  const viewportObservation = computed<GymObservation | null>(() =>
+    viewedStep.value ? viewedStep.value.snapshot : lastObservation.value,
+  )
+  /** 回看期间比它更新的条数：来了新步也不打断回看，只提示 */
+  const newerStepCount = computed(() => {
+    const viewed = viewedStep.value
+    return viewed ? logs.value.filter((item) => item.id > viewed.id).length : 0
+  })
+  const viewportHud = computed<ViewportHud | null>(() => {
+    const viewed = viewedStep.value
+    if (viewed) {
+      return {
+        roundIndex: viewed.roundIndex,
+        stepIndex: viewed.stepIndex,
+        distance: viewed.distance,
+        replaying: true,
+        hasSnapshot: viewed.snapshot !== null,
+      }
+    }
+    const observation = lastObservation.value
+    if (!observation) return null
+    return {
+      roundIndex: logs.value.at(-1)?.roundIndex ?? 0,
+      stepIndex: observation.step,
+      distance: observation.distance,
+      replaying: false,
+      hasSnapshot: true,
+    }
+  })
+  /** 轨迹线画谁的：回看时是那一行的智能体，否则是主智能体 */
+  const trailAgentUuid = computed<string | null>(
+    () =>
+      viewedStep.value?.agentUuid ??
+      currentSession.value?.agentUuid ??
+      lastObservation.value?.agent?.uuid ??
+      null,
+  )
+  /** 轨迹线的点：从开局走到正在看的那一步；没有快照的行跳过 */
+  const viewportTrail = computed<TrailPoint[]>(() =>
+    trailPoints(logs.value, trailAgentUuid.value, viewedStepId.value),
   )
   /** 轮询是否在跑（组件冒烟测试用它断言卸载清理） */
   // ---- 内部 ----
@@ -246,6 +314,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     teamDecisionError.value = ''
     logs.value = []
     logsError.value = ''
+    viewedStepId.value = null
   }
 
   /** 选中一个会话：清掉上一场的执行痕迹，立刻拉一次审计流并开始轮询 */
@@ -270,6 +339,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     teamDecisionError.value = ''
     logs.value = []
     logsError.value = ''
+    viewedStepId.value = null
     if (!sessionId) return
     void fetchLogs()
     startAuditPolling()
@@ -320,6 +390,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     }
     // 来源与「最近一步」绑定：失败的一步不改写它的口径
     lastActionSource.value = source
+    // 自己发了动作，要看的就是这一步的结果：结束回看，回到跟随最新
+    viewedStepId.value = null
     lastObservation.value = result.observation
     // 审计流不等下一次轮询：step 完立刻刷新，动作与日志的因果关系不脱节
     void fetchLogs()
@@ -327,6 +399,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
 
   /** 失败一步的公共分流：422 越界力单独拆出修复指令，其余进 stepError */
   const applyStepFailure = (error: unknown): void => {
+    viewedStepId.value = null
     if (
       error instanceof ApiError &&
       error.status === 422 &&
@@ -344,7 +417,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   /**
    * 对当前会话推进一步。
    *
-   * source 是这次动作的决策来源（LLM 提议自动发送 / 手动输入），只做留档展示。
+   * source 是这次动作的决策来源（LLM 提议自动发送 / 手动输入）：界面按它显示，
+   * 也写进审计行——手动记人工，LLM 提议带上模型、提示词版本、是否收窄、用量与原话。
    * 422 越界力单独拆成 repairHint（修复指令原文），其余失败进 stepError；
    * 两种失败都不清掉上一次成功的执行结果——界面能对照着看。
    */
@@ -362,7 +436,16 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     stepError.value = ''
     repairHint.value = null
     try {
-      const result = await stepGymSession(llmStore.ownerToken, sessionId, { forceX, forceZ })
+      const provenance: GymStepSource =
+        source === 'llm' && lastProposal.value
+          ? provenanceOfProposal(lastProposal.value)
+          : { kind: 'manual' }
+      const result = await stepGymSession(
+        llmStore.ownerToken,
+        sessionId,
+        { forceX, forceZ },
+        provenance,
+      )
       applyStepSuccess(result, source)
       return true
     } catch (error) {
@@ -470,6 +553,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         original: proposal.original,
         references: context.references.map(({ id, title }) => ({ id, title })),
         executed: false,
+        ...(proposal.usage ? { usage: proposal.usage } : {}),
+        ...(proposal.promptVersion ? { promptVersion: proposal.promptVersion } : {}),
       }
       const ok = await stepCurrent(proposal.action.forceX, proposal.action.forceZ, 'llm')
       if (lastProposal.value) {
@@ -547,7 +632,20 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
           teamDecisionError.value = `${agent.uuid}：${proposal.error}`
           return false
         }
-        proposals.push({ uuid: agent.uuid, action: proposal.action })
+        proposals.push({
+          uuid: agent.uuid,
+          action: proposal.action,
+          provenance: provenanceOfProposal({
+            action: proposal.action,
+            source: proposal.source,
+            raw: proposal.raw,
+            clamped: proposal.clamped,
+            original: proposal.original,
+            references,
+            usage: proposal.usage,
+            promptVersion: proposal.promptVersion,
+          }),
+        })
       }
 
       lastTeamRun.value = {
@@ -557,6 +655,15 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
       }
       stepping.value = true
       try {
+        // 一批动作共用一个来源：都是同一家模型在同一轮出的主意（逐个智能体的原话留在面板的留档里）
+        const lead = proposals[0]?.provenance
+        const teamSource: GymStepSource = {
+          kind: 'llm',
+          ...(lead?.model ? { model: lead.model } : {}),
+          ...(lead?.providerId ? { providerId: lead.providerId } : {}),
+          ...(lead?.promptVersion ? { promptVersion: lead.promptVersion } : {}),
+          clamped: proposals.some((item) => item.provenance.clamped),
+        }
         const result = await stepGymSessionBatch(
           llmStore.ownerToken,
           sessionId,
@@ -565,6 +672,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
             forceX: item.action.forceX,
             forceZ: item.action.forceZ,
           })),
+          teamSource,
         )
         applyStepSuccess(result, 'llm')
         if (lastTeamRun.value) lastTeamRun.value = { ...lastTeamRun.value, executed: true }
@@ -600,6 +708,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         forceLimit: result.forceLimit,
         forceLimits: result.forceLimits ?? {},
       }
+      // 新回合从头开始：回到跟随最新
+      viewedStepId.value = null
       lastObservation.value = result.observation
       lastStep.value = {
         reward: result.reward,
@@ -635,6 +745,11 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   const setLogRoundFilter = (round: number | undefined): void => {
     logRoundFilter.value = round
     void fetchLogs()
+  }
+
+  /** 回看某一步（视口画那一步的快照）；传 null 回到跟随最新 */
+  const viewStep = (id: number | null): void => {
+    viewedStepId.value = id
   }
 
   /** 暂停 / 恢复审计流刷新；恢复时立刻拉一次最新（轮询本身没停，只是暂停期间不拉） */
@@ -771,6 +886,13 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     teamActing,
     teamDecisionError,
     lastTeamRun,
+    viewedStepId,
+    viewedStep,
+    isReplaying,
+    newerStepCount,
+    viewportObservation,
+    viewportHud,
+    viewportTrail,
     memories,
     memoriesError,
     memoryActionError,
@@ -790,6 +912,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     deleteCurrent,
     setLogRoundFilter,
     setAuditPaused,
+    viewStep,
     fetchMemories,
     createMemory,
     deleteMemory,

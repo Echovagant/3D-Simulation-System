@@ -35,16 +35,30 @@
         <template v-else-if="store.auditPaused">已暂停刷新 · 停在 {{ store.logs.length }} 条</template>
         <template v-else>每 {{ pollSeconds }} 秒轮询 · 共 {{ store.logs.length }} 条 · 最新在最上</template>
       </p>
+      <!-- 回看某一步时：说清在看第几步、之后有没有新步，给一个显眼的「回到最新」 -->
+      <p v-if="store.isReplaying" class="wb-replay-line" data-testid="wb-replay-line">
+        <span>
+          回看 R{{ store.viewedStep?.roundIndex }}·S{{ store.viewedStep?.stepIndex }}
+          <template v-if="!store.viewedStep?.snapshot">· 没有快照</template>
+          <template v-else-if="store.newerStepCount > 0">· 之后又有 {{ store.newerStepCount }} 步</template>
+        </span>
+        <button type="button" class="wb-mini-btn wb-resume-btn" @click="store.viewStep(null)">
+          回到最新
+        </button>
+      </p>
 
       <!--
         表格按筛选结果显示，曲线始终画全程：筛「被拒」时也看得到这几步落在整局的什么位置。
         换会话时整块重建，展开行与滚动位置自然归零。
+        点一行 = 选中那一步：视口画它的快照，详情停靠在视口旁边（表格窄，不在这里展开）；
+        再点一次或点「回到最新」取消，自己发了新动作也会取消。
       -->
       <WorkbenchTrail
         :key="store.currentSessionId"
         :rows="visibleLogs"
         :series="store.logs"
-        :expanded-id="expandedId"
+        :expanded-id="store.viewedStepId"
+        :expandable="false"
         :empty-text="store.logs.length === 0 ? '还没有审计条目——发一个动作试试。' : '这个筛选下没有条目。'"
         @toggle="toggleRow"
         @jump="jumpToRow"
@@ -80,9 +94,6 @@ const roundModel = computed<number>({
 type StatusFilter = 'all' | 'applied' | 'rejected' | 'ended'
 const statusModel = ref<StatusFilter>('all')
 
-/** 展开详情的那一行（一次只展开一行） */
-const expandedId = ref<number | null>(null)
-
 /** 回合选项从当前日志里取，避免枚举到不存在的回合 */
 const roundOptions = computed<number[]>(() =>
   [...new Set(store.logs.map((item) => item.roundIndex))].sort((a, b) => a - b),
@@ -108,20 +119,20 @@ watch(
   () => {
     if (roundModel.value !== EMPTY_ROUND) roundModel.value = EMPTY_ROUND
     statusModel.value = 'all'
-    expandedId.value = null
   },
 )
 
+/** 选中的那一行就是视口正在回看的那一步（状态在 store 里，视口与停靠的详情共用） */
 const toggleRow = (id: number): void => {
-  expandedId.value = expandedId.value === id ? null : id
+  store.viewStep(store.viewedStep?.id === id ? null : id)
 }
 
-/** 点了曲线上的某一步：被筛掉的先放回表格，再展开并滚到那一行 */
+/** 点了曲线上的某一步：被筛掉的先放回表格，再选中并滚到那一行 */
 const jumpToRow = async (id: number): Promise<void> => {
   if (statusModel.value !== 'all' && !visibleLogs.value.some((item) => item.id === id)) {
     statusModel.value = 'all'
   }
-  expandedId.value = id
+  store.viewStep(id)
   await nextTick()
   document.getElementById(`wb-log-row-${id}`)?.scrollIntoView?.({ block: 'nearest' })
 }
@@ -198,6 +209,22 @@ const togglePause = (): void => {
   margin: 0;
   font-size: 12px;
   color: var(--text-3);
+}
+
+.wb-replay-line {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-resume-btn {
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.5);
 }
 
 .wb-poll-line.error {

@@ -1,0 +1,237 @@
+<template>
+  <div class="wb-step-detail">
+    <div class="wb-step-head">
+      <span class="wb-step-title">R{{ row.roundIndex }} · S{{ row.stepIndex }}</span>
+      <button v-if="closable" type="button" class="wb-step-close" @click="emit('close')">收起</button>
+    </div>
+    <p class="wb-step-outcome" :class="outcome">{{ outcomeText }}</p>
+
+    <!-- 这一步之后场地是什么样 -->
+    <h4 class="wb-detail-title">这一步之后</h4>
+    <dl v-if="observationLines(row).length" class="wb-detail-list">
+      <div v-for="line in observationLines(row)" :key="line.label" class="wb-detail-row">
+        <dt>{{ line.label }}</dt>
+        <dd>{{ line.value }}</dd>
+      </div>
+    </dl>
+    <p v-else class="wb-step-muted">这一步没有留下观测快照，回放不了</p>
+
+    <h4 class="wb-detail-title">动作</h4>
+    <dl class="wb-detail-list">
+      <div class="wb-detail-row">
+        <dt>力 (X, Z)</dt>
+        <dd>{{ formatForce(row.forceX) }}, {{ formatForce(row.forceZ) }} N</dd>
+      </div>
+      <div class="wb-detail-row">
+        <dt>力上限</dt>
+        <dd>{{ formatForce(row.forceLimit) }} N</dd>
+      </div>
+      <div v-if="row.agentUuid" class="wb-detail-row">
+        <dt>智能体</dt>
+        <dd>{{ shortAgent(row.agentUuid) }}</dd>
+      </div>
+      <div class="wb-detail-row">
+        <dt>距离</dt>
+        <dd>{{ row.distance === null ? '—' : `${row.distance.toFixed(2)} m` }}</dd>
+      </div>
+      <div class="wb-detail-row">
+        <dt>reward</dt>
+        <dd>{{ row.reward === null ? '—' : row.reward.toFixed(2) }}</dd>
+      </div>
+      <div class="wb-detail-row">
+        <dt>后端耗时</dt>
+        <dd>{{ row.latencyMs }} ms</dd>
+      </div>
+      <div class="wb-detail-row">
+        <dt>时间</dt>
+        <dd>{{ formatTime(row.ts) }}</dd>
+      </div>
+    </dl>
+
+    <!-- 这一步的力是谁定的 -->
+    <h4 class="wb-detail-title">动作来源</h4>
+    <p class="wb-step-source">{{ sourceLabel(row.source) }}</p>
+    <dl v-if="sourceDetailLines(row).length" class="wb-detail-list">
+      <div v-for="line in sourceDetailLines(row)" :key="line.label" class="wb-detail-row">
+        <dt>{{ line.label }}</dt>
+        <dd>{{ line.value }}</dd>
+      </div>
+    </dl>
+    <p v-else-if="row.source === null" class="wb-step-muted">
+      这一行写在补留档之前，没有记录来源
+    </p>
+
+    <p v-if="row.errorCode" class="wb-step-error">
+      <span class="wb-step-code">{{ row.errorCode }}</span>
+      {{ explainErrorCode(row.errorCode) }}
+    </p>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { GymStepLogItem } from '@/services/api/gymWorkbench'
+import {
+  explainErrorCode,
+  observationLines,
+  sourceDetailLines,
+  sourceLabel,
+} from '@/services/gym/stepTrace'
+
+/**
+ * 一步的只读详情：结果、这一步之后的观测、动作、来源（模型、提示词版本、是否收窄）。
+ *
+ * 只负责显示一行审计留档，不拉数据、不管选中状态。两个地方用它：
+ * 评测台回看时停靠在视口旁边（带「收起」），批量评测结果里展开在某一行下面。
+ */
+const props = defineProps<{
+  row: GymStepLogItem
+  /** 右上角给一个「收起」（停靠在视口旁边时用） */
+  closable?: boolean
+}>()
+
+const emit = defineEmits<{
+  close: []
+}>()
+
+type Outcome = 'applied' | 'rejected' | 'done' | 'truncated'
+
+/** 被拒 > 终局 > 截断 > 已施加 */
+const outcome = computed<Outcome>(() => {
+  if (!props.row.applied) return 'rejected'
+  if (props.row.terminated) return 'done'
+  if (props.row.truncated) return 'truncated'
+  return 'applied'
+})
+
+const OUTCOME_TEXT: Record<Outcome, string> = {
+  applied: '已施加',
+  rejected: '被拒，物理没有推进',
+  done: '已施加，回合到此结束',
+  truncated: '已施加，步数用完',
+}
+
+const outcomeText = computed(() => OUTCOME_TEXT[outcome.value])
+
+const formatTime = (ts: string): string => {
+  const date = new Date(ts)
+  if (Number.isNaN(date.getTime())) return ts
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+const shortAgent = (uuid: string): string => (uuid.length > 12 ? `${uuid.slice(0, 12)}…` : uuid)
+
+/** 力最多留两位小数，不补零（15 而不是 15.00） */
+const formatForce = (value: number): string =>
+  Number.isFinite(value) ? String(Number(value.toFixed(2))) : String(value)
+</script>
+
+<style scoped>
+.wb-step-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.wb-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-step-title {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-step-close {
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--text-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb-step-close:hover {
+  color: var(--text-1);
+  border-color: var(--border-strong);
+}
+
+.wb-step-outcome {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* 结果的文字色只用落在面板底色上还够对比度的两个：警示红只在这里出现 */
+.wb-step-outcome.rejected {
+  color: var(--danger);
+}
+
+.wb-step-outcome.done,
+.wb-step-outcome.truncated {
+  color: var(--accent);
+}
+
+.wb-detail-title {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.wb-step-muted {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.wb-step-source {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.wb-detail-list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+}
+
+.wb-detail-row {
+  display: contents;
+}
+
+.wb-detail-row dt {
+  color: var(--text-3);
+}
+
+.wb-detail-row dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.wb-step-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.wb-step-code {
+  margin-right: 6px;
+  font-family: var(--font-mono);
+  color: var(--danger);
+}
+</style>
