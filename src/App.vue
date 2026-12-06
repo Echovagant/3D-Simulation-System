@@ -101,10 +101,13 @@ import {
   mountGeometryBackground,
   type GeometryBackgroundHandle,
 } from '@/background/geometry-background'
+import { scheduleRapierWarmup } from '@/utils/rapierWarmup'
 import '@/assets/styles/app-global.css'
 
 // 「几何空间」背景：函数曲面线框 + 立方体阵列 + 坐标网格（黑金镜像空间）
 const bgCanvas = ref<HTMLCanvasElement | null>(null)
+/** 取消物理引擎的预热安排（组件卸载时调用） */
+let cancelRapierWarmup: (() => void) | null = null
 let bgHandle: GeometryBackgroundHandle | null = null
 
 const isMobile = ref(false)
@@ -284,20 +287,57 @@ onMounted(() => {
   // 的挂载流程带崩——否则路由页面的 onMounted 都不会执行，页面只剩加载态。
   // 3D 主页面（编辑器/实验室/AI 实验室）进入时暂停并隐藏背景，离开后恢复；上下文常驻，丢了只重建一次。
   syncBackgroundForRoute($route.path)
-  // 空闲预热 Rapier wasm：仿真实验室/场景编辑器首开免等引擎下载。
-  // 动态 import 发生在浏览器空闲时，不占首屏带宽与 LCP。
-  const warmRapier = () => {
-    void import('./composables/loadRapier').then((m) => m.loadRapier()).catch(() => {}) // 预热失败不响应用户：真正进入页面时按需加载会重试
-  }
-  if ('requestIdleCallback' in window) {
-    requestIdleCallback(warmRapier, { timeout: 4000 })
-  } else {
-    setTimeout(warmRapier, 2500)
-  }
+
+  // 物理引擎预热：等首屏画完、并且网络连续 3 秒没有请求结束，再下载 Rapier
+  // （wasm 线上压缩后约 1.18 MB），不和用户正在看的内容抢带宽；进 3D 页面时引擎通常已就绪。
+  // 画完之后最多等 6 秒兜底，省流量模式不预热。
+  cancelRapierWarmup = scheduleRapierWarmup({
+    load: () =>
+      import('./composables/loadRapier')
+        .then((m) => m.loadRapier())
+        .catch(() => {}), // 预热失败不响应用户：真正进入页面时按需加载会重试
+    saveData: (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData,
+    watchFirstPaint: (painted) => {
+      if (typeof PerformanceObserver === 'undefined') return null
+      try {
+        const observer = new PerformanceObserver((list) => {
+          if (list.getEntries().length === 0) return
+          observer.disconnect()
+          painted()
+        })
+        observer.observe({ type: 'largest-contentful-paint', buffered: true })
+        return () => observer.disconnect()
+      } catch {
+        return null
+      }
+    },
+    // Resource Timing 在请求结束时才有条目（在途的请求页面里看不见），
+    // 所以「网络安静」= 有一阵子没有请求结束
+    watchRequests: (finished) => {
+      if (typeof PerformanceObserver === 'undefined') return null
+      try {
+        const observer = new PerformanceObserver((list) => {
+          if (list.getEntries().length > 0) finished()
+        })
+        observer.observe({ type: 'resource' })
+        return () => observer.disconnect()
+      } catch {
+        return null
+      }
+    },
+    whenIdle: (task) => {
+      if (typeof globalThis.requestIdleCallback === 'function') {
+        globalThis.requestIdleCallback(() => task(), { timeout: 1500 })
+      } else {
+        setTimeout(task, 0)
+      }
+    },
+  })
 })
 
 // 组件卸载时移除监听，避免内存泄漏
 onUnmounted(() => {
+  cancelRapierWarmup?.()
   window.removeEventListener('resize', checkIsMobile)
   disposeBackground()
   // 移除点击事件监听
