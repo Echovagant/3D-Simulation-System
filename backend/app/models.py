@@ -467,3 +467,10 @@ class GymStepLog(Base):
     terminated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     truncated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 这一步的动作是谁定的：manual（人工输入）/ llm / rule（规则策略）/ client（没带来源的调用）。
+    # 补这两类留档之前写的旧行为 NULL
+    source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 来源明细：模型、服务商、提示词版本、是否被收窄 / 回落、token、模型原话、评测任务号……
+    source_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    # 这一步之后的全场观测（物体位置与速度、各智能体的目标与距离）：回放与画轨迹用
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)

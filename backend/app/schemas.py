@@ -550,6 +550,47 @@ class GymResetResponse(ApiModel):
     force_limits: dict[str, float] = Field(default_factory=dict)
 
 
+class GymClampOrigin(ApiModel):
+    """收窄前的原始提议：合力超出安全线时才有。"""
+
+    x: float = Field(allow_inf_nan=False)
+    z: float = Field(allow_inf_nan=False)
+
+
+class GymStepSource(ApiModel):
+    """动作来源：这一步的力是谁定的。随 step 请求带上，只做留档，不参与校验。
+
+    客户端能自报的是 ``manual``（人工输入）/ ``llm`` / ``rule``；没带来源的调用
+    由服务端记成 ``client``（外部程序）。其余字段是来源明细，有就带：
+    LLM 的写模型、服务商、提示词版本、是否被收窄、token 用量与模型原话；
+    评测的写策略 id 与任务号。
+    """
+
+    kind: Literal["manual", "llm", "rule"]
+    model: str | None = Field(default=None, max_length=128)
+    provider_id: str | None = Field(default=None, max_length=64)
+    # 提示词版本：内容哈希，改了提示词它就变
+    prompt_version: str | None = Field(default=None, max_length=64)
+    # 合力超出安全线，被解析层等比缩回
+    clamped: bool | None = None
+    # 收窄之前的力（clamped 为真时才有）：留档「模型本来想给多大」
+    clamped_from: GymClampOrigin | None = None
+    # 这一步没听模型的：LLM 失败或降级后按规则算
+    fallback: bool | None = None
+    # 这一步没重新问模型，沿用上一次决策的力
+    reused: bool | None = None
+    # 这一步的力是不是模型本次出的（评测的 LLM 策略每 N 步才问一次）
+    used_llm: bool | None = None
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    completion_tokens: int | None = Field(default=None, ge=0)
+    # 模型原话（截断），排障用
+    raw: str | None = Field(default=None, max_length=400)
+    policy_id: str | None = Field(default=None, max_length=64)
+    job_id: str | None = Field(default=None, max_length=64)
+    # 这次决策注入的资料条目 id
+    references: list[int] | None = Field(default=None, max_length=16)
+
+
 class GymStepRequest(ApiModel):
     """一步的动作：施加在智能体上的水平力（牛）。
 
@@ -557,11 +598,13 @@ class GymStepRequest(ApiModel):
     （每个受控物体一条，同一物理步内全部施加后再推进）。
     服务端按 ``冲量 = 力 × dt`` 换算，与前端同一口径。
     非有限值在边界就拒：SQLite 会把 NaN 存成 NULL，撞审计表 NOT NULL。
+    ``source`` 记在每个审计行上；一次请求里的多个动作共用同一个来源。
     """
 
     force_x: float | None = Field(default=None, allow_inf_nan=False)
     force_z: float | None = Field(default=None, allow_inf_nan=False)
     actions: list[GymAgentAction] | None = None
+    source: GymStepSource | None = None
 
 
 class GymStepResponse(ApiModel):
@@ -575,7 +618,10 @@ class GymStepResponse(ApiModel):
 
 
 class GymStepLogItem(ApiModel):
-    """一步动作的审计留档。``agentUuid`` 为 None 表示旧行（多智能体上线前）。"""
+    """一步动作的审计留档。``agentUuid`` 为 None 表示旧行（多智能体上线前）。
+
+    ``source`` / ``sourceMeta`` / ``snapshot`` 是后来补的留档，补之前写的行是 None。
+    """
 
     id: int
     ts: datetime
@@ -594,6 +640,11 @@ class GymStepLogItem(ApiModel):
     terminated: bool
     truncated: bool
     latency_ms: int
+    # manual / llm / rule / client
+    source: str | None = None
+    source_meta: dict[str, Any] | None = None
+    # 这一步之后的全场观测，形状与 step 响应里的 observation 相同
+    snapshot: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------

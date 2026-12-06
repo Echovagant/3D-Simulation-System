@@ -4,9 +4,16 @@
 """
 
 import asyncio
+import hashlib
 import math
+import re
+from pathlib import Path
+
+import pytest
 
 from app.services import gym_llm_policy as policy
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
 def _observation(
@@ -369,3 +376,89 @@ def test_snapshot_payload_carries_safe_limit_and_step():
     assert payload["step"] == 3
     assert payload["max_steps"] == 9
     assert payload["agent_position"] == {"x": 0.0, "y": 0.5, "z": 0.0}
+
+
+# --------------------------------------------------------------------------
+# 留档：这一步的力是谁定的
+# --------------------------------------------------------------------------
+
+
+def _decide(step: int, state, invoke):  # noqa: ANN001, ANN202
+    return asyncio.run(
+        policy.decide_llm_force(
+            observation=_observation(step=step),
+            force_limit=30.0,
+            step=step,
+            max_steps=10,
+            last_step=None,
+            config=policy.LlmPolicyConfig(decision_interval=5),
+            state=state,
+            invoke=invoke,
+        )
+    )
+
+
+def test_decision_carries_which_model_made_the_force():
+    """问模型的那一步带模型、原话与用量；沿用它的下一步写得出「这个力是谁定的」。"""
+
+    async def invoke(messages, max_tokens):  # noqa: ANN001, ANN202
+        return policy.LlmInvokeResult(
+            content='{"forceX": 40, "forceZ": 0}',
+            prompt_tokens=12,
+            completion_tokens=5,
+            provider_id="deepseek",
+            model="stub-model",
+        )
+
+    asked = _decide(0, policy.create_policy_state(), invoke)
+    assert (asked.used_llm, asked.fallback, asked.clamped) == (True, False, True)
+    assert (asked.provider_id, asked.model) == ("deepseek", "stub-model")
+    assert asked.original == (40.0, 0.0)
+    assert (asked.prompt_tokens, asked.completion_tokens) == (12, 5)
+    assert asked.raw == '{"forceX": 40, "forceZ": 0}'
+
+    reused = _decide(1, asked.state, invoke)
+    assert (reused.used_llm, reused.fallback) == (False, False)
+    assert (reused.provider_id, reused.model) == ("deepseek", "stub-model")
+    # 这一步没有新的用量与原话
+    assert (reused.prompt_tokens, reused.completion_tokens, reused.raw) == (0, 0, None)
+
+
+def test_failed_call_cites_the_model_only_when_keeping_its_force():
+    """失败后沿用上一次模型出的力，就写那一次的模型；换规则顶上则没有模型可写。"""
+
+    async def ok_invoke(messages, max_tokens):  # noqa: ANN001, ANN202
+        return policy.LlmInvokeResult(content='{"forceX": 2, "forceZ": 0}', model="stub-model")
+
+    asked = _decide(0, policy.create_policy_state(), ok_invoke)
+    assert asked.model == "stub-model"
+
+    kept = _decide(5, asked.state, _failing_invoke("down"))
+    assert (kept.used_llm, kept.fallback) == (False, True)
+    assert kept.action == asked.action
+    assert kept.model == "stub-model"
+
+    replaced = _decide(0, policy.create_policy_state(), _failing_invoke("down"))
+    assert (replaced.used_llm, replaced.fallback) == (False, True)
+    assert replaced.model is None and replaced.provider_id is None and replaced.raw is None
+
+
+def test_prompt_is_the_same_text_as_the_browser_side():
+    """这份提示词是从前端逐条移植的：两边正文必须一字不差，版本号才对得上。
+
+    直接读前端源码里的模板字符串来比（仓库里没有前端源码时跳过，比如只带后端的镜像）。
+    """
+    source = BACKEND_DIR.parent / "src" / "services" / "llm" / "gymDecision.ts"
+    if not source.exists():
+        pytest.skip("仓库里没有前端源码，比不了")
+    match = re.search(
+        r"const FORCE_DECISION_SYSTEM_PROMPT = `([^`]*)`", source.read_text(encoding="utf-8")
+    )
+    assert match is not None, "前端源码里找不到 FORCE_DECISION_SYSTEM_PROMPT"
+
+    browser_prompt = match.group(1).replace("\r\n", "\n")
+    assert browser_prompt == policy.FORCE_DECISION_SYSTEM_PROMPT
+    assert (
+        policy.PROMPT_VERSION
+        == "force-decision@" + hashlib.sha256(browser_prompt.encode("utf-8")).hexdigest()[:12]
+    )

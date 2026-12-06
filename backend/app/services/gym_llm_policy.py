@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -58,6 +59,14 @@ FORCE_DECISION_SYSTEM_PROMPT = (
     "4. 上一步 reward 为正说明方向合适，可以延续当前方向；"
     '回合已结束（terminated 或 truncated 为 true）时输出 {"forceX": 0, "forceZ": 0}。'
 )
+# 提示词版本 = 提示词正文的内容哈希：改了提示词它就变，不靠人记得去改版本号。
+# 写进每一条 LLM 来源的审计行，事后能对上「这一步是哪版提示词出的主意」。
+PROMPT_VERSION = (
+    "force-decision@"
+    + hashlib.sha256(FORCE_DECISION_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
+)
+# 模型原话留档的长度上限（与前端一致）
+RAW_MAX_CHARS = 200
 
 
 def _round4(value: float) -> float:
@@ -283,11 +292,17 @@ def parse_force_proposal(content: str, force_limit: float) -> ForceProposal:
 
 @dataclass(frozen=True)
 class LlmInvokeResult:
-    """一次出网的结果：正文 + token 用量。"""
+    """一次出网的结果：正文 + token 用量 + 实际服务的那一家。
+
+    ``provider_id`` / ``model`` 是真正应答的厂商与模型（故障转移时可能不是请求里
+    指定的那家），写进审计行用；出网层给不出来时留空。
+    """
 
     content: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    provider_id: str | None = None
+    model: str | None = None
 
 
 # 出网口：消息列表 + 输出上限 → 正文与用量；失败允许抛异常（由这一层兜住）
@@ -306,6 +321,10 @@ class ProposalResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     error: str | None = None
+    provider_id: str | None = None
+    model: str | None = None
+    # 模型原话（截到 RAW_MAX_CHARS），只在解析成功时保留
+    raw: str | None = None
 
 
 async def propose_force_action(
@@ -335,6 +354,9 @@ async def propose_force_action(
         original=parsed.original,
         prompt_tokens=result.prompt_tokens,
         completion_tokens=result.completion_tokens,
+        provider_id=result.provider_id,
+        model=result.model,
+        raw=result.content[:RAW_MAX_CHARS],
     )
 
 
@@ -344,6 +366,9 @@ class LlmPolicyState:
 
     last_action: tuple[float, float] | None = None
     last_decision_step: int = -1
+    # 上一次成功决策是哪家模型出的：沿用它出的力时，审计行要写得出「这个力是谁定的」
+    last_provider_id: str | None = None
+    last_model: str | None = None
     llm_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -366,12 +391,24 @@ class LlmPolicyConfig:
 
 @dataclass(frozen=True)
 class LlmForceDecision:
-    """一步决策的结果。"""
+    """一步决策的结果。
+
+    ``used_llm`` 是这一步真的问了模型；``fallback`` 是没听模型的（失败或已降级，
+    按规则算）；两者都是 False 表示沿用上一次决策的力。后面几个字段只在
+    ``used_llm`` 为真时有值，原样写进这一步的审计行。
+    """
 
     action: tuple[float, float]
     used_llm: bool
     fallback: bool
     state: LlmPolicyState
+    clamped: bool = False
+    original: tuple[float, float] | None = None
+    provider_id: str | None = None
+    model: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    raw: str | None = None
 
 
 def create_policy_state() -> LlmPolicyState:
@@ -465,7 +502,12 @@ async def decide_llm_force(
     if not should_decide_with_llm(step, interval, state):
         if state.last_action is not None:
             return LlmForceDecision(
-                action=state.last_action, used_llm=False, fallback=False, state=state
+                action=state.last_action,
+                used_llm=False,
+                fallback=False,
+                state=state,
+                provider_id=state.last_provider_id,
+                model=state.last_model,
             )
         return LlmForceDecision(
             action=_fallback_force(observation, force_limit),
@@ -512,12 +554,11 @@ async def decide_llm_force(
                     },
                 ),
             )
+        last_action = state.last_action
         return LlmForceDecision(
-            action=(
-                state.last_action
-                if state.last_action is not None
-                else _fallback_force(observation, force_limit)
-            ),
+            action=last_action
+            if last_action is not None
+            else _fallback_force(observation, force_limit),
             used_llm=False,
             fallback=True,
             state=replace(
@@ -527,6 +568,9 @@ async def decide_llm_force(
                 fallback_steps=state.fallback_steps + 1,
                 llm_calls=state.llm_calls + call_increment,
             ),
+            # 沿用的是上一次模型出的力，就写那一次的模型；换规则顶上则没有模型可写
+            provider_id=state.last_provider_id if last_action is not None else None,
+            model=state.last_model if last_action is not None else None,
         )
 
     return LlmForceDecision(
@@ -542,5 +586,14 @@ async def decide_llm_force(
             completion_tokens=state.completion_tokens + proposal.completion_tokens,
             clamped_actions=state.clamped_actions + (1 if proposal.clamped else 0),
             consecutive_failures=0,
+            last_provider_id=proposal.provider_id,
+            last_model=proposal.model,
         ),
+        clamped=proposal.clamped,
+        original=proposal.original,
+        provider_id=proposal.provider_id,
+        model=proposal.model,
+        prompt_tokens=proposal.prompt_tokens,
+        completion_tokens=proposal.completion_tokens,
+        raw=proposal.raw,
     )

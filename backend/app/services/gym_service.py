@@ -51,6 +51,11 @@ GOAL_RADIUS = 0.5
 GOAL_REWARD = 10.0
 # 坠出世界的惩罚
 FALL_REWARD = -10.0
+# 审计行上「动作来源」的类别。请求里能自报的是前三类；没带来源的一律记成外部程序
+SOURCE_KINDS = frozenset({"manual", "llm", "rule"})
+SOURCE_CLIENT = "client"
+# 写进审计行的观测快照取到小数点后 4 位（0.1 毫米）：回放够用，也比原样的 17 位小数省得多
+SNAPSHOT_DIGITS = 4
 
 _sessions: dict[str, GymSession] = {}
 # 全局锁：同一时刻只推进一个会话——确定性优先于吞吐
@@ -213,6 +218,39 @@ def observe(session: GymSession) -> dict[str, Any]:
         "maxSteps": session.max_steps,
         "distance": round(_distance(session), 4),
     }
+
+
+def _round_floats(value: Any) -> Any:
+    if isinstance(value, float):
+        return round(value, SNAPSHOT_DIGITS)
+    if isinstance(value, dict):
+        return {key: _round_floats(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_round_floats(item) for item in value]
+    return value
+
+
+def trace_snapshot(session: GymSession) -> dict[str, Any]:
+    """这一刻的观测，写进审计行用：与 ``observe`` 同一形状，数值取 4 位小数。
+
+    回放时把它当 observation 交给前端即可，不用再定一套快照格式。
+    """
+    rounded: dict[str, Any] = _round_floats(observe(session))
+    return rounded
+
+
+def _normalize_source(source: Mapping[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """把调用方给的来源整理成「类别 + 明细」。
+
+    没带、或类别不认识的，都记成 ``client``：服务端分不清是脚本、外部接入，
+    还是旧版前端，如实记「外部程序」比猜一个更诚实。明细只留非空的键。
+    """
+    if not isinstance(source, Mapping):
+        return SOURCE_CLIENT, None
+    kind = source.get("kind")
+    meta = {key: value for key, value in source.items() if key != "kind" and value is not None}
+    normalized = str(kind) if kind in SOURCE_KINDS else SOURCE_CLIENT
+    return normalized, (meta or None)
 
 
 def _validate_scene(scene: Mapping[str, Any]) -> None:
@@ -405,11 +443,17 @@ async def step(
     owner_token: str,
     *,
     actions: Sequence[tuple[str, float, float]] | None = None,
+    source: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """施加一次或一批水平冲量（力 × dt），再统一推进一个物理步。"""
+    """施加一次或一批水平冲量（力 × dt），再统一推进一个物理步。
+
+    ``source`` 是这一步的动作来源（见 ``GymStepSource``），写在每个审计行上；
+    一次请求里的多个动作共用同一个来源。
+    """
     async with _lock:
         started = time.perf_counter()
         session = _get(session_id, owner_token)
+        source_kind, source_meta = _normalize_source(source)
         if session.terminated or session.truncated:
             # Farama 规范：done 之后继续 step 是未定义行为——这里如实拒绝
             raise ApiError(
@@ -453,6 +497,10 @@ async def step(
                     applied=False,
                     error_code="gym_force_out_of_range",
                     latency_ms=int((time.perf_counter() - started) * 1000),
+                    source=source_kind,
+                    source_meta=source_meta,
+                    # 物理没动：被拒那一刻的场地就是这一步的「结果」
+                    snapshot=trace_snapshot(session),
                 )
                 raise ApiError(
                     status_code=422,
@@ -480,6 +528,8 @@ async def step(
                 force_limit=limit,
                 applied=True,
                 latency_ms=int((time.perf_counter() - started) * 1000),
+                source=source_kind,
+                source_meta=source_meta,
             )
             logs.append((log, state, _agent_distance(session, state)))
 
@@ -489,6 +539,7 @@ async def step(
                 binding.body.apply_impulse((fx * session.params.dt, 0.0, fz * session.params.dt))
             session.sim.world.step()
         except Exception as exc:
+            failed_snapshot = trace_snapshot(session)
             for log, _state, _before in logs:
                 gym_audit.finish_step(
                     db,
@@ -496,6 +547,7 @@ async def step(
                     applied=False,
                     error_code="gym_step_failed",
                     latency_ms=int((time.perf_counter() - started) * 1000),
+                    snapshot=failed_snapshot,
                 )
             raise ApiError(
                 status_code=500, code="gym_step_failed", message=f"物理推进失败：{exc}"
@@ -535,7 +587,8 @@ async def step(
         if truncated:
             session.truncated = True
 
-        # 审计回写：每个智能体自己的距离/奖励 + 整局终局标记
+        # 审计回写：每个智能体自己的距离/奖励 + 整局终局标记 + 走完这一步后的全场快照
+        stepped_snapshot = trace_snapshot(session)
         for log, _state, distance, reward in outcomes:
             gym_audit.finish_step(
                 db,
@@ -546,6 +599,7 @@ async def step(
                 terminated=terminated,
                 truncated=truncated,
                 latency_ms=int((time.perf_counter() - started) * 1000),
+                snapshot=stepped_snapshot,
             )
 
         return {

@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.db import SessionLocal
 from app.services import gym_evaluation_service as svc
-from app.services import gym_service, key_vault
+from app.services import gym_llm_policy, gym_service, key_vault
+from app.workers import gym_evaluation as worker
 from app.workers.gym_evaluation import run_gym_evaluation
 
 OWNER = "gym-eval-owner"
@@ -417,6 +418,196 @@ def test_worker_results_carry_session_id_and_their_trail_is_readable(
     )
     assert trail.status_code == 200
     assert len(trail.json()) == run["steps"]
+
+
+def test_worker_records_where_each_rule_step_came_from(client: TestClient, fake_queue: FakePool):
+    """规则策略的每一步都记来源：策略 id 与任务号随行落库，快照与步号对得上。"""
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={
+                "id": "suite-rule",
+                "name": "规则留档",
+                "tasks": [_task("t1", target=(5.0, 0.0), max_steps=3)],
+            },
+            policies=["constant"],
+            concurrency=1,
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    (run,) = body["runs"]
+    trail = client.get(
+        f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(trail) == run["steps"] == 3
+    for index, row in enumerate(trail):
+        assert row["source"] == "rule"
+        assert row["sourceMeta"] == {"policyId": "constant", "jobId": job_id}
+        assert row["snapshot"]["step"] == index + 1
+        assert row["snapshot"]["agent"]["uuid"] == row["agentUuid"]
+
+
+def test_worker_records_model_prompt_and_reuse_on_llm_steps(
+    client: TestClient, fake_queue: FakePool, monkeypatch: pytest.MonkeyPatch
+):
+    """LLM 策略的审计行：问模型的那一步带模型、提示词版本、token、原话与是否收窄；
+    沿用上一次决策的步如实标 reused，不带这一步没有的用量。"""
+    monkeypatch.setattr(settings, "llm_key_master_key", "unit-test-master-key")
+    with SessionLocal() as db:
+        key_vault.store_key(db, OWNER, "minimax", "sk-api-unit-test")
+
+    async def fake_invoke(messages, max_tokens):  # noqa: ANN001, ANN202
+        return gym_llm_policy.LlmInvokeResult(
+            content='{"forceX": 40, "forceZ": 0}',
+            prompt_tokens=31,
+            completion_tokens=7,
+            provider_id="minimax",
+            model="stub-model",
+        )
+
+    monkeypatch.setattr(worker, "_make_invoke", lambda owner_token, llm_config: fake_invoke)
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={
+                "id": "suite-llm",
+                "name": "模型留档",
+                "tasks": [_task("t1", target=(5.0, 0.0), max_steps=6)],
+            },
+            policies=["llm"],
+            llm={"decisionInterval": 5},
+            concurrency=1,
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    (run,) = body["runs"]
+    assert run["success"] is False  # 6 步走不到 5 米外的目标：没报错，只是没到
+    trail = client.get(
+        f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(trail) == run["steps"] == 6
+
+    asked, reused = trail[0]["sourceMeta"], trail[1]["sourceMeta"]
+    assert asked == {
+        "policyId": "llm",
+        "jobId": job_id,
+        "promptVersion": gym_llm_policy.PROMPT_VERSION,
+        "usedLlm": True,
+        "fallback": False,
+        "reused": False,
+        "providerId": "minimax",
+        "model": "stub-model",
+        "clamped": True,
+        "clampedFrom": {"x": 40.0, "z": 0.0},
+        "promptTokens": 31,
+        "completionTokens": 7,
+        "raw": '{"forceX": 40, "forceZ": 0}',
+    }
+    assert reused == {
+        "policyId": "llm",
+        "jobId": job_id,
+        "promptVersion": gym_llm_policy.PROMPT_VERSION,
+        "usedLlm": False,
+        "fallback": False,
+        "reused": True,
+        "providerId": "minimax",
+        "model": "stub-model",
+    }
+    # 40 N 超过安全线（30 × 0.8 = 24），实际发出去的是收窄之后的力
+    assert trail[0]["forceX"] == 24.0
+
+
+def test_worker_cites_no_model_on_rule_fallback_steps(
+    client: TestClient, fake_queue: FakePool, monkeypatch: pytest.MonkeyPatch
+):
+    """模型一直失败：规则顶上的每一步如实标 fallback，不拿请求里点名的模型充数。"""
+    monkeypatch.setattr(settings, "llm_key_master_key", "unit-test-master-key")
+    with SessionLocal() as db:
+        key_vault.store_key(db, OWNER, "minimax", "sk-api-unit-test")
+
+    async def fake_invoke(messages, max_tokens):  # noqa: ANN001, ANN202
+        return gym_llm_policy.LlmInvokeResult(content="", error="模型返回空内容")
+
+    monkeypatch.setattr(worker, "_make_invoke", lambda owner_token, llm_config: fake_invoke)
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={
+                "id": "suite-llm-fallback",
+                "name": "规则顶上",
+                "tasks": [_task("t1", target=(5.0, 0.0), max_steps=6)],
+            },
+            policies=["llm"],
+            llm={"decisionInterval": 5, "providerId": "minimax", "model": "stub-model"},
+            concurrency=1,
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    body = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()
+    (run,) = body["runs"]
+    trail = client.get(
+        f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert len(trail) == 6
+    for row in trail:
+        assert row["source"] == "llm"
+        assert row["sourceMeta"] == {
+            "policyId": "llm",
+            "jobId": job_id,
+            "promptVersion": gym_llm_policy.PROMPT_VERSION,
+            "usedLlm": False,
+            "fallback": True,
+            "reused": False,
+        }
+
+    # 问模型成功的那一步：出网层报不出是哪家应答时，退到请求里点名的那一家
+    async def silent_invoke(messages, max_tokens):  # noqa: ANN001, ANN202
+        return gym_llm_policy.LlmInvokeResult(content='{"forceX": 1, "forceZ": 0}')
+
+    monkeypatch.setattr(worker, "_make_invoke", lambda owner_token, llm_config: silent_invoke)
+    job_id = client.post(
+        "/api/gym/evaluations",
+        json=_payload(
+            suite={
+                "id": "suite-llm-silent",
+                "name": "出网层不报模型",
+                "tasks": [_task("t1", target=(5.0, 0.0), max_steps=1)],
+            },
+            policies=["llm"],
+            llm={"decisionInterval": 5, "providerId": "minimax", "model": "stub-model"},
+            concurrency=1,
+        ),
+        headers={"X-Owner-Token": OWNER},
+    ).json()["jobId"]
+
+    asyncio.run(run_gym_evaluation({}, job_id))
+
+    (run,) = client.get(
+        f"/api/gym/evaluations/{job_id}/results", headers={"X-Owner-Token": OWNER}
+    ).json()["runs"]
+    (row,) = client.get(
+        f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
+    ).json()
+    assert row["sourceMeta"]["providerId"] == "minimax"
+    assert row["sourceMeta"]["model"] == "stub-model"
+    assert row["sourceMeta"]["usedLlm"] is True
 
 
 def test_worker_survives_and_reports_per_run_errors(client: TestClient, fake_queue: FakePool):

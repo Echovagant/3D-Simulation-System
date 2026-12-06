@@ -124,6 +124,7 @@ async def step_gym_session(
             if payload.actions is not None
             else None
         ),
+        source=payload.source.model_dump(by_alias=True) if payload.source is not None else None,
     )
     return GymStepResponse(**result)
 

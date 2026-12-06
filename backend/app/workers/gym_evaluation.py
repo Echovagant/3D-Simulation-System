@@ -31,6 +31,43 @@ logger = logging.getLogger(__name__)
 GOAL_RADIUS = gym_service.GOAL_RADIUS
 
 
+def _llm_step_source(
+    decision: gym_llm_policy.LlmForceDecision,
+    job_id: str,
+    llm_config: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """LLM 策略这一步的来源，原样写进审计行。
+
+    类别一律是 llm：这一步的力要么来自模型，要么是模型这条路线没走通时的回落，
+    哪一种由 usedLlm / fallback / reused 如实标出。模型与服务商记实际应答的那一家
+    （故障转移时可能不是请求里点名的）；问模型的那一步才带收窄、token 与原话。
+    """
+    asked = decision.used_llm
+    # 问模型的那一步：出网层报不出是哪家应答时，退到请求里点名的那一家；
+    # 被规则顶上的那一步没有模型可写，不拿请求里的模型充数
+    requested = llm_config or {}
+    return {
+        "kind": "llm",
+        "policyId": "llm",
+        "jobId": job_id,
+        "promptVersion": gym_llm_policy.PROMPT_VERSION,
+        "usedLlm": asked,
+        "fallback": decision.fallback,
+        "reused": not asked and not decision.fallback,
+        "providerId": decision.provider_id or (requested.get("providerId") if asked else None),
+        "model": decision.model or (requested.get("model") if asked else None),
+        "clamped": decision.clamped if asked else None,
+        "clampedFrom": (
+            {"x": decision.original[0], "z": decision.original[1]}
+            if asked and decision.original is not None
+            else None
+        ),
+        "promptTokens": decision.prompt_tokens if asked else None,
+        "completionTokens": decision.completion_tokens if asked else None,
+        "raw": decision.raw if asked else None,
+    }
+
+
 def _make_invoke(
     owner_token: str, llm_config: Mapping[str, Any] | None
 ) -> gym_llm_policy.LlmInvoke:
@@ -66,6 +103,8 @@ def _make_invoke(
                     content=response.content,
                     prompt_tokens=(usage.prompt_tokens or 0) if usage else 0,
                     completion_tokens=(usage.completion_tokens or 0) if usage else 0,
+                    provider_id=response.provider_id,
+                    model=response.model,
                 )
             finally:
                 db.close()
@@ -168,12 +207,16 @@ async def _run_one(
                         canceled = True
                         error = "已取消"
                         break
+                    step_source = _llm_step_source(decision, job_id, llm_config)
                 else:
                     force_x, force_z = gym_llm_policy.compute_rule_force(
                         policy, observation, force_limit
                     )
+                    step_source = {"kind": "rule", "policyId": policy, "jobId": job_id}
 
-                stepped = await gym_service.step(db, session_id, force_x, force_z, owner_token)
+                stepped = await gym_service.step(
+                    db, session_id, force_x, force_z, owner_token, source=step_source
+                )
                 steps += 1
                 total_reward += float(stepped.get("reward", 0.0))
                 last_step = {

@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -34,8 +36,15 @@ def record_step(
     latency_ms: int,
     error_code: str | None = None,
     agent_uuid: str | None = None,
+    source: str | None = None,
+    source_meta: Mapping[str, Any] | None = None,
+    snapshot: Mapping[str, Any] | None = None,
 ) -> GymStepLog:
-    """写一行审计并立即 commit。失败抛 503，调用方不得推进物理。"""
+    """写一行审计并立即 commit。失败抛 503，调用方不得推进物理。
+
+    ``snapshot`` 只在被拒的行上由这里直接写入（物理没动，当场的状态就是结果）；
+    正常推进的行等物理走完再由 ``finish_step`` 回写。
+    """
     row = GymStepLog(
         owner_token=owner_token,
         session_id=session_id,
@@ -48,6 +57,9 @@ def record_step(
         applied=applied,
         latency_ms=latency_ms,
         error_code=error_code,
+        source=source,
+        source_meta=dict(source_meta) if source_meta is not None else None,
+        snapshot=dict(snapshot) if snapshot is not None else None,
     )
     session.add(row)
     try:
@@ -74,6 +86,7 @@ def finish_step(
     terminated: bool = False,
     truncated: bool = False,
     latency_ms: int,
+    snapshot: Mapping[str, Any] | None = None,
 ) -> None:
     """回写这一步的结果。物理推进失败时把 applied 改 false。"""
     row = session.get(GymStepLog, log_id)
@@ -86,6 +99,7 @@ def finish_step(
     row.terminated = terminated
     row.truncated = truncated
     row.latency_ms = latency_ms
+    row.snapshot = dict(snapshot) if snapshot is not None else None
     try:
         session.commit()
     except (SQLAlchemyError, RuntimeError) as exc:

@@ -70,7 +70,7 @@
 
 - `POST /api/gym/evaluations`：label、suite*、policies*、concurrency、llm
 - `POST /api/gym/sessions`：scene*、params、agentUuid、target、maxSteps、agents
-- `POST /api/gym/sessions/{sessionId}/step`：forceX、forceZ、actions
+- `POST /api/gym/sessions/{sessionId}/step`：forceX、forceZ、actions、source
 - `POST /api/knowledge/entries`：title*、content*、tags、importance
 - `POST /api/llm/complete`：providerId、model、messages、maxTokens、passphrase
 - `POST /api/llm/keys`：providerId*、apiKey*、passphrase
