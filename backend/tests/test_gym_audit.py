@@ -75,8 +75,9 @@ def test_list_logs_filters_owner_and_session(db_session):
         _record(db)
         _record(db, owner_token="owner-b")
         _record(db, session_id="sess-2")
-        mine = gym_audit.list_logs(db, "owner-a", "sess-1")
-        assert len(mine) == 1
+        page = gym_audit.list_logs(db, "owner-a", "sess-1")
+        assert len(page.rows) == 1
+        assert (page.total, page.has_older, page.has_newer) == (1, False, False)
 
 
 def test_list_logs_filters_round_and_orders(db_session):
@@ -84,15 +85,20 @@ def test_list_logs_filters_round_and_orders(db_session):
         _record(db, step_index=2, round_index=1)
         _record(db, step_index=0, round_index=0)
         _record(db, step_index=1, round_index=0)
-        rows = gym_audit.list_logs(db, "owner-a", "sess-1", round_index=0)
-        assert [r.step_index for r in rows] == [0, 1]
+        page = gym_audit.list_logs(db, "owner-a", "sess-1", round_index=0)
+        # 按写入先后，不是按步号：第二回合的那行写在最前面，但它不属于这一回合
+        assert [r.step_index for r in page.rows] == [0, 1]
+        assert page.total == 2
 
 
 def test_list_logs_respects_limit(db_session):
     with Session(engine) as db:
         for i in range(5):
             _record(db, step_index=i)
-        assert len(gym_audit.list_logs(db, "owner-a", "sess-1", limit=2)) == 2
+        page = gym_audit.list_logs(db, "owner-a", "sess-1", limit=2)
+        # 不给游标取的是最新的两行，不是最早的两行
+        assert [r.step_index for r in page.rows] == [3, 4]
+        assert (page.total, page.has_older, page.has_newer) == (5, True, False)
 
 
 def test_record_step_db_failure_raises_503(db_session, monkeypatch):

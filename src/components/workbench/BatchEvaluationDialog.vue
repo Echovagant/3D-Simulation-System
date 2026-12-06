@@ -529,9 +529,16 @@
                       <WorkbenchTrail
                         :rows="trail.logs"
                         :expanded-id="trailExpandedId"
+                        :note="trailNote"
+                        :older-count="trail.olderCount"
+                        :older-loading="trail.olderLoading"
+                        :older-error="trail.olderError"
+                        :snapshot-state-of="trailSnapshotOf"
                         empty-text="这次运行一步都没有走（开局就在目标里）。"
                         @toggle="toggleTrailRow"
                         @jump="expandTrailRow"
+                        @load-older="loadOlderTrail"
+                        @retry-snapshot="retryTrailSnapshot"
                       />
                     </div>
                   </td>
@@ -570,6 +577,7 @@ import {
 } from '@/services/gym/evaluate'
 import { llmCallBudget } from '@/services/gym/llmPolicy'
 import { listGymLogs, listGymSessions, type GymStepLogItem } from '@/services/api/gymWorkbench'
+import type { StepSnapshotState } from '@/services/gym/stepTrace'
 import { listLlmKeys } from '@/services/api/llm'
 import { ApiError, isApiUnavailable } from '@/services/api/client'
 import {
@@ -802,15 +810,49 @@ const llmResults = computed(() =>
 
 /** 正在回看轨迹的那一行（任务-策略-序号）；null = 都收起 */
 const trailKey = ref<string | null>(null)
-const trail = ref<{ loading: boolean; logs: GymStepLogItem[]; error: string }>({
+
+/** 某一次运行的逐步轨迹：先取最新的一页，更早的行等用户点「加载更早」 */
+interface TrailState {
+  loading: boolean
+  /** 这次运行的会话 id：取更早的行、取某一步的快照都要它 */
+  sessionId: string
+  logs: GymStepLogItem[]
+  /** 这次运行后端一共有多少行 */
+  total: number
+  /** 比已加载的更早的行还有多少没取 */
+  olderCount: number
+  olderLoading: boolean
+  olderError: string
+  error: string
+}
+
+const emptyTrail = (sessionId = ''): TrailState => ({
   loading: false,
+  sessionId,
   logs: [],
+  total: 0,
+  olderCount: 0,
+  olderLoading: false,
+  olderError: '',
   error: '',
 })
+const trail = ref<TrailState>(emptyTrail())
 const trailExpandedId = ref<number | null>(null)
 
 const trailRowKey = (result: GymEvalRunResult, index: number): string =>
   `${result.taskId}-${result.policyId}-${index}`
+
+/** 更早的行没加载时，在曲线下面写明这里是最近的多少条 */
+const trailNote = computed(() => {
+  const state = trail.value
+  const first = state.logs[0]
+  if (state.olderCount === 0 || !first) return ''
+  return `共 ${state.total} 条，先显示最近的 ${state.logs.length} 条；曲线从 R${first.roundIndex}·S${first.stepIndex} 画起`
+})
+
+/** 某一行的快照取到哪一步了：快照按行号缓存在工作台 store 里 */
+const trailSnapshotOf = (row: GymStepLogItem): StepSnapshotState | undefined =>
+  workbench.stepSnapshotState(row.id)
 
 /** 展开 / 收起某一次运行的逐步轨迹 */
 const toggleTrail = async (result: GymEvalRunResult, index: number): Promise<void> => {
@@ -822,29 +864,79 @@ const toggleTrail = async (result: GymEvalRunResult, index: number): Promise<voi
   if (!result.sessionId) return
   trailKey.value = key
   trailExpandedId.value = null
-  trail.value = { loading: true, logs: [], error: '' }
+  trail.value = { ...emptyTrail(result.sessionId), loading: true }
   try {
-    // 一次运行最多 300 步上下：一次拉全（后端单次上限 1000 条）
-    const logs = await listGymLogs(llmStore.ownerToken, result.sessionId, { limit: 1000 })
+    // 先取最新的一页（后端单次上限 1000 行）；这次运行更长的话，表格末尾出「加载更早」
+    const page = await listGymLogs(llmStore.ownerToken, result.sessionId, { limit: 1000 })
     // 等待期间可能已经切到别的行：只认当前这一行的结果
-    if (trailKey.value === key) trail.value = { loading: false, logs, error: '' }
+    if (trailKey.value === key) {
+      trail.value = {
+        ...emptyTrail(result.sessionId),
+        logs: page.items,
+        total: page.total,
+        olderCount: page.hasOlder ? Math.max(page.total - page.items.length, 0) : 0,
+      }
+    }
   } catch (caught) {
     if (trailKey.value === key) {
       trail.value = {
-        loading: false,
-        logs: [],
+        ...emptyTrail(result.sessionId),
         error: `轨迹拉不到：${caught instanceof Error ? caught.message : String(caught)}`,
       }
     }
   }
 }
 
+/** 这次运行超过一页：取更早的一页接在前面 */
+const loadOlderTrail = async (): Promise<void> => {
+  const state = trail.value
+  const oldest = state.logs[0]
+  const key = trailKey.value
+  if (state.loading || state.olderLoading || !oldest) return
+  trail.value = { ...state, olderLoading: true, olderError: '' }
+  try {
+    const page = await listGymLogs(llmStore.ownerToken, state.sessionId, {
+      limit: 1000,
+      beforeId: oldest.id,
+    })
+    if (trailKey.value !== key) return
+    const logs = [...page.items, ...state.logs]
+    trail.value = {
+      ...trail.value,
+      logs,
+      total: page.total,
+      olderCount: page.hasOlder ? Math.max(page.total - logs.length, 0) : 0,
+      olderLoading: false,
+    }
+  } catch (caught) {
+    if (trailKey.value !== key) return
+    trail.value = {
+      ...trail.value,
+      olderLoading: false,
+      olderError: `更早的条目没取到：${caught instanceof Error ? caught.message : String(caught)}`,
+    }
+  }
+}
+
+/** 展开哪一行就取哪一步的快照：审计列表不带快照，看到才取 */
+const loadTrailSnapshot = (id: number): void => {
+  const row = trail.value.logs.find((item) => item.id === id)
+  if (row) void workbench.loadStepSnapshot(trail.value.sessionId, row)
+}
+
 const toggleTrailRow = (id: number): void => {
   trailExpandedId.value = trailExpandedId.value === id ? null : id
+  loadTrailSnapshot(id)
 }
 
 const expandTrailRow = (id: number): void => {
   trailExpandedId.value = id
+  loadTrailSnapshot(id)
+}
+
+const retryTrailSnapshot = (id: number): void => {
+  const row = trail.value.logs.find((item) => item.id === id)
+  if (row) void workbench.retryStepSnapshot(trail.value.sessionId, row)
 }
 
 /** LLM 运行的成本与风险：调用、token、回落率取平均，被收窄与预算耗尽按次数合计 */

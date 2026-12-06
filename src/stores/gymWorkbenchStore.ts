@@ -8,19 +8,23 @@
  *
  * 审计流轮询用 setInterval（默认 3s），组件卸载时要调 `dispose()`
  * 收掉定时器——store 不随组件销毁，不收会一直打后端。
+ * 审计行只取一次最新的一页，之后每次轮询只取新行；更早的行默认不取
+ * （行数不多的会话会一次取齐），要看点「加载更早」。回看某一步时才取那一步的快照。
  * 记忆列表不轮询：它不随动作执行变化，手动刷新/检索即可。
  */
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ApiError, isApiUnavailable } from '@/services/api/client'
 import {
   createGymSession,
   deleteGymSession,
+  getGymLog,
   listGymLogs,
   listGymSessions,
   resetGymSession,
   stepGymSession,
   stepGymSessionBatch,
+  type GymLogPage,
   type GymLogQuery,
   type GymObservation,
   type GymParamEcho,
@@ -41,7 +45,12 @@ import {
   type MemoryItem,
 } from '@/services/api/memory'
 import { listKnowledge } from '@/services/api/knowledge'
-import { provenanceOfProposal, trailPoints, type TrailPoint } from '@/services/gym/stepTrace'
+import {
+  provenanceOfProposal,
+  trailPoints,
+  type StepSnapshotState,
+  type TrailPoint,
+} from '@/services/gym/stepTrace'
 import {
   buildGymDecisionMessages,
   buildGymDecisionSnapshot,
@@ -57,6 +66,12 @@ import { useLlmStore } from './llmStore'
 
 /** 审计流轮询间隔（毫秒） */
 export const AUDIT_POLL_INTERVAL_MS = 3000
+
+/** 审计流一次取多少行（与后端默认页大小一致） */
+export const AUDIT_PAGE_SIZE = 200
+
+/** 范围内的行数不超过这个数时，进面板就把更早的行一次取齐——曲线一进来就是全程 */
+export const AUDIT_AUTO_LOAD_LIMIT = 1000
 
 /** 一次执行的决策来源：LLM 提议还是手动/预设输入（手动不出网） */
 export type GymActionSource = 'llm' | 'rule'
@@ -125,8 +140,12 @@ export interface ViewportHud {
   distance: number | null
   /** 正在回看历史的一步，不是最新 */
   replaying: boolean
-  /** 这一步有没有快照可画（补留档之前写的行没有） */
+  /** 这一步的快照取到了没有（补留档之前写的行没有） */
   hasSnapshot: boolean
+  /** 快照还在路上：画面先留住上一帧，读数上如实说正在取 */
+  snapshotPending: boolean
+  /** 快照没取到的原因（后端应答了，但这次没成功）；null = 没出错 */
+  snapshotError: string | null
 }
 
 /**
@@ -138,6 +157,34 @@ const describeError = (error: unknown, fallback: string): string => {
   if (error instanceof ApiError) return error.message || fallback
   if (error instanceof Error && error.message) return error.message
   return fallback
+}
+
+/**
+ * 这一行写完了没有。一步的行分两次提交：先落行（已施加，但还没有距离和快照），
+ * 推完物理再回写。没写完的行之后会变，轮询时得重新取它。
+ */
+const isRowSettled = (row: Pick<GymStepLogItem, 'applied' | 'distance'>): boolean =>
+  !(row.applied && row.distance === null)
+
+/**
+ * 把新取到的行并进已加载的行：同一个行号以新到的为准，顺序按写入先后。
+ * 内容没变就返回 null——不换对象，界面不白刷一遍。
+ */
+const mergeLogRows = (
+  current: GymStepLogItem[],
+  incoming: GymStepLogItem[],
+): GymStepLogItem[] | null => {
+  if (incoming.length === 0) return null
+  const byId = new Map(current.map((row) => [row.id, row]))
+  let changed = false
+  for (const row of incoming) {
+    const known = byId.get(row.id)
+    if (known !== undefined && JSON.stringify(known) === JSON.stringify(row)) continue
+    byId.set(row.id, row)
+    changed = true
+  }
+  if (!changed) return null
+  return [...byId.values()].sort((left, right) => left.id - right.id)
 }
 
 export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
@@ -162,16 +209,34 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   const repairHint = ref<{ code: string; message: string } | null>(null)
   /** 会话/列表级错误（创建、删除、列表刷新） */
   const listError = ref('')
-  /** 审计日志条目（按 ts 升序，与后端一致） */
+  /**
+   * 审计日志里已经加载的那一段（按写入先后）。更早的行要点「加载更早」才取，
+   * 所以它不一定是从头开始的——从头到尾一共多少行看 logsTotal。
+   */
   const logs = ref<GymStepLogItem[]>([])
+  /** 当前范围（会话 + 回合过滤）里后端一共有多少行，不管加载没加载 */
+  const logsTotal = ref(0)
+  /** 比已加载的最早一行还早的行没取到 */
+  const logsHasOlder = ref(false)
+  /** 当前范围的第一页还在取（界面先说「正在取」，不先摆一句「还没有条目」） */
+  const logsLoading = ref(false)
   /** 审计流拉取失败的原因 */
   const logsError = ref('')
+  /** 正在取更早的一页 */
+  const olderLogsLoading = ref(false)
+  /** 取更早的一页失败的原因（与轮询失败分开：它不拦着轮询继续） */
+  const olderLogsError = ref('')
   /** 审计日志的回合过滤（undefined = 全部回合） */
   const logRoundFilter = ref<number | undefined>(undefined)
-  /** 审计流暂停刷新：用户要看某几行时不被轮询打断；恢复时立刻拉一次最新 */
+  /** 审计流暂停刷新：用户要看某几行时不被轮询打断；恢复时立刻把落下的行补上 */
   const auditPaused = ref(false)
   /** 正在回看的审计行 id：视口画那一步的快照；null = 跟随最新 */
   const viewedStepId = ref<number | null>(null)
+  /**
+   * 回看用的快照，按行号缓存。列表不带快照——看到哪一步才取哪一步，
+   * 取到的一直留着（行写完之后快照不会再变）。
+   */
+  const stepSnapshots = ref<Record<number, StepSnapshotState>>({})
   /** 正在提交动作 */
   const stepping = ref(false)
   /** 最近一次执行的决策来源（null = 本次选中会话还没发过动作） */
@@ -192,6 +257,12 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
   const creating = ref(false)
   /** 审计轮询定时器句柄（组件卸载必须收掉） */
   let auditTimer: ReturnType<typeof setInterval> | null = null
+  /** 请求序号：换会话、换回合过滤之后，晚到的旧响应一律作废 */
+  let logsRequestNo = 0
+  /** 当前范围的第一页取到了没有：没取到之前轮询也走「先取最新一页」 */
+  let logsLoaded = false
+  /** 视口最近一次画过的观测：取下一张快照的路上先留着它，不闪成空场 */
+  let lastShownObservation: GymObservation | null = null
   /** 轮询是否在跑：单独一个 ref——定时器句柄本身不需要响应式 */
   const auditPollingActive = ref(false)
 
@@ -221,14 +292,54 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     () => logs.value.find((item) => item.id === viewedStepId.value) ?? null,
   )
   const isReplaying = computed(() => viewedStep.value !== null)
-  /** 视口该画的观测：回看时是那一步的快照；旧行没有快照就给 null，不拿最新观测冒充 */
-  const viewportObservation = computed<GymObservation | null>(() =>
-    viewedStep.value ? viewedStep.value.snapshot : lastObservation.value,
+  /** 回看的那一行快照取到哪一步了；没在回看是 undefined */
+  const viewedSnapshot = computed<StepSnapshotState | undefined>(() =>
+    viewedStepId.value === null ? undefined : stepSnapshots.value[viewedStepId.value],
   )
-  /** 回看期间比它更新的条数：来了新步也不打断回看，只提示 */
+  /** 快照还在路上（正在取，或者这一行有快照但还没开始取） */
+  const snapshotPending = computed(() => {
+    const viewed = viewedStep.value
+    if (!viewed) return false
+    const state = viewedSnapshot.value
+    return state?.status === 'loading' || (state === undefined && viewed.hasSnapshot)
+  })
+  /**
+   * 视口该画的观测：回看时是那一步的快照。快照在路上、或者没取到，先留住上一帧
+   * （读数上写着正在取 / 没取到，不冒充）；这一步没有快照就给 null，不拿最新观测充数。
+   */
+  const viewportObservation = computed<GymObservation | null>(() => {
+    const viewed = viewedStep.value
+    if (!viewed) return lastObservation.value
+    const state = viewedSnapshot.value
+    if (state?.status === 'ready') return state.snapshot
+    const none = state?.status === 'missing' || (state === undefined && !viewed.hasSnapshot)
+    return none ? null : lastShownObservation
+  })
+  // 同步盯着：视口每画过一帧就记下来。等下一次渲染再记的话，
+  // 「刚来了一步、紧接着点开历史的一步」会来不及留住上一帧
+  watch(
+    viewportObservation,
+    (value) => {
+      if (value) lastShownObservation = value
+    },
+    { immediate: true, flush: 'sync' },
+  )
+  /**
+   * 回看期间比它新的步数（多智能体一步有好几行，按步算不按行算）；
+   * 来了新步也不打断回看，只提示。比已加载的行更新的行都在（取的是最新一头），
+   * 所以数出来的就是真实的步数。
+   */
   const newerStepCount = computed(() => {
     const viewed = viewedStep.value
-    return viewed ? logs.value.filter((item) => item.id > viewed.id).length : 0
+    if (!viewed) return 0
+    const viewedKey = `${viewed.roundIndex}:${viewed.stepIndex}`
+    const newer = new Set<string>()
+    for (const row of logs.value) {
+      if (row.id <= viewed.id) continue
+      const key = `${row.roundIndex}:${row.stepIndex}`
+      if (key !== viewedKey) newer.add(key)
+    }
+    return newer.size
   })
   const viewportHud = computed<ViewportHud | null>(() => {
     const viewed = viewedStep.value
@@ -238,7 +349,9 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         stepIndex: viewed.stepIndex,
         distance: viewed.distance,
         replaying: true,
-        hasSnapshot: viewed.snapshot !== null,
+        hasSnapshot: viewedSnapshot.value?.status === 'ready',
+        snapshotPending: snapshotPending.value,
+        snapshotError: viewedSnapshot.value?.status === 'error' ? viewedSnapshot.value.error : null,
       }
     }
     const observation = lastObservation.value
@@ -249,6 +362,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
       distance: observation.distance,
       replaying: false,
       hasSnapshot: true,
+      snapshotPending: false,
+      snapshotError: null,
     }
   })
   /** 轨迹线画谁的：回看时是那一行的智能体，否则是主智能体 */
@@ -259,25 +374,180 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
       lastObservation.value?.agent?.uuid ??
       null,
   )
-  /** 轨迹线的点：从开局走到正在看的那一步；没有快照的行跳过 */
+  /** 轨迹线的点：从已加载的最早一行走到正在看的那一步；没有快照的行跳过 */
   const viewportTrail = computed<TrailPoint[]>(() =>
     trailPoints(logs.value, trailAgentUuid.value, viewedStepId.value),
   )
   /** 轮询是否在跑（组件冒烟测试用它断言卸载清理） */
   // ---- 内部 ----
-  /** 拉一次审计日志（当前会话）；失败不中断轮询，错误写进 logsError。暂停刷新时不拉。 */
-  const fetchLogs = async (): Promise<void> => {
+  /** 清掉已加载的审计行与回看用的快照；晚到的旧响应一并作废 */
+  const resetLogs = (): void => {
+    logsRequestNo += 1
+    logsLoaded = false
+    logs.value = []
+    logsTotal.value = 0
+    logsHasOlder.value = false
+    logsLoading.value = false
+    logsError.value = ''
+    olderLogsError.value = ''
+    olderLogsLoading.value = false
+    stepSnapshots.value = {}
+    viewedStepId.value = null
+  }
+
+  /**
+   * 审计游标：已加载的行里最后一条写完了的行号。它之后的行每次都重新取——
+   * 刚落库的行可能还没写完（没有距离、没有快照），下次取到的是写完的样子。
+   */
+  const settledCursor = (): number => {
+    for (let index = logs.value.length - 1; index >= 0; index -= 1) {
+      const row = logs.value[index]
+      if (isRowSettled(row)) return row.id
+    }
+    return 0
+  }
+
+  /** 接住一页：总数照单收，行并进已加载的里。「两头还有没有」由调用方按这次取的方向决定信哪个 */
+  const takePage = (page: GymLogPage): void => {
+    logsTotal.value = page.total
+    const merged = mergeLogRows(logs.value, page.items)
+    if (merged) logs.value = merged
+  }
+
+  /**
+   * 拉审计日志（当前会话）。暂停刷新时轮询不拉（用户主动换过滤除外）；失败不中断轮询，
+   * 错误写进 logsError。
+   *
+   * 换会话 / 换回合过滤之后的第一次取最新的一页，行数不多就把更早的一次取齐；
+   * 之后每次只取游标之后的新行，一次没取完就接着取。
+   */
+  const fetchLogs = async (options: { force?: boolean } = {}): Promise<void> => {
     const sessionId = currentSessionId.value
-    if (!sessionId || auditPaused.value) return
-    const query: GymLogQuery = { limit: 200 }
-    if (logRoundFilter.value !== undefined) query.round = logRoundFilter.value
+    if (!sessionId || (auditPaused.value && !options.force)) return
+    const no = logsRequestNo
+    const round = logRoundFilter.value
+    const scope: GymLogQuery = round !== undefined ? { round } : {}
     try {
-      logs.value = await listGymLogs(llmStore.ownerToken, sessionId, query)
+      if (!logsLoaded) {
+        logsLoading.value = true
+        const first = await listGymLogs(llmStore.ownerToken, sessionId, {
+          ...scope,
+          limit: AUDIT_PAGE_SIZE,
+        })
+        if (no !== logsRequestNo) return
+        logs.value = first.items
+        logsTotal.value = first.total
+        logsHasOlder.value = first.hasOlder
+        // 行数不多的会话一次取齐：曲线一进来就是全程，不用先点一下「加载更早」
+        if (first.hasOlder && first.items.length > 0 && first.total <= AUDIT_AUTO_LOAD_LIMIT) {
+          const older = await listGymLogs(llmStore.ownerToken, sessionId, {
+            ...scope,
+            limit: AUDIT_AUTO_LOAD_LIMIT,
+            beforeId: first.items[0].id,
+          })
+          if (no !== logsRequestNo) return
+          logs.value = [...older.items, ...first.items]
+          logsTotal.value = older.total
+          logsHasOlder.value = older.hasOlder
+        }
+        logsLoaded = true
+        logsLoading.value = false
+        logsError.value = ''
+        return
+      }
+      let catching = true
+      while (catching) {
+        const cursor = settledCursor()
+        const page = await listGymLogs(llmStore.ownerToken, sessionId, {
+          ...scope,
+          ...(cursor > 0 ? { afterId: cursor } : {}),
+        })
+        if (no !== logsRequestNo) return
+        takePage(page)
+        // 一行都没加载过（或者加载的全没写完）时走的还是「最新一页」，两头的话都可信
+        if (cursor === 0) logsHasOlder.value = page.hasOlder
+        catching = page.hasNewer
+      }
       logsError.value = ''
     } catch (error) {
+      if (no !== logsRequestNo) return
+      logsLoading.value = false
       logsError.value = describeError(error, '后端不可达，审计流暂时拉不到')
     }
   }
+
+  /** 取更早的一页，接在已加载的行前面；失败原因单独记，不打断轮询 */
+  const loadOlderLogs = async (): Promise<boolean> => {
+    const sessionId = currentSessionId.value
+    const oldest = logs.value[0]
+    if (!sessionId || !oldest || olderLogsLoading.value) return false
+    const no = logsRequestNo
+    const round = logRoundFilter.value
+    olderLogsLoading.value = true
+    olderLogsError.value = ''
+    try {
+      const page = await listGymLogs(llmStore.ownerToken, sessionId, {
+        ...(round !== undefined ? { round } : {}),
+        limit: AUDIT_AUTO_LOAD_LIMIT,
+        beforeId: oldest.id,
+      })
+      if (no !== logsRequestNo) return false
+      logsTotal.value = page.total
+      logsHasOlder.value = page.hasOlder
+      const merged = mergeLogRows(logs.value, page.items)
+      if (merged) logs.value = merged
+      return true
+    } catch (error) {
+      if (no === logsRequestNo) {
+        olderLogsError.value = describeError(error, '后端不可达，更早的条目没取到')
+      }
+      return false
+    } finally {
+      if (no === logsRequestNo) olderLogsLoading.value = false
+    }
+  }
+
+  /**
+   * 取某一行的快照（回放用），结果记进 stepSnapshots。
+   * 列表不带快照：看到哪一步才取哪一步，取到的按行号留着。
+   * 这一行没留下快照就直接记「没有」；上一次记了「没有」而这一行现在说有
+   * （取的时候它还没写完），就再取一次。
+   */
+  const loadStepSnapshot = async (sessionId: string, row: GymStepLogItem): Promise<void> => {
+    const cached = stepSnapshots.value[row.id]
+    if (!row.hasSnapshot) {
+      if (cached?.status !== 'missing') stepSnapshots.value[row.id] = { status: 'missing' }
+      return
+    }
+    if (cached && cached.status !== 'missing') return
+    stepSnapshots.value[row.id] = { status: 'loading' }
+    try {
+      const detail = await getGymLog(llmStore.ownerToken, sessionId, row.id)
+      stepSnapshots.value[row.id] = detail.snapshot
+        ? { status: 'ready', snapshot: detail.snapshot }
+        : { status: 'missing' }
+    } catch (error) {
+      stepSnapshots.value[row.id] = {
+        status: 'error',
+        error: describeError(error, '后端不可达，这一步的快照没取到'),
+      }
+    }
+  }
+
+  /** 快照没取到之后再试一次 */
+  const retryStepSnapshot = async (sessionId: string, row: GymStepLogItem): Promise<void> => {
+    delete stepSnapshots.value[row.id]
+    await loadStepSnapshot(sessionId, row)
+  }
+
+  /** 某一行的快照取到哪一步了（评测弹窗里展开某一行时用）；没取过是 undefined */
+  const stepSnapshotState = (rowId: number): StepSnapshotState | undefined =>
+    stepSnapshots.value[rowId]
+
+  // 回看哪一行就取哪一行的快照；那一行从「没写完」变成写完之后会再触发一次
+  watch([currentSessionId, viewedStep], ([sessionId, row]) => {
+    if (sessionId && row) void loadStepSnapshot(sessionId, row)
+  })
 
   // ---- 动作 ----
   /** 刷新会话列表；后端缺席时只记错误，不清空已有列表 */
@@ -314,12 +584,10 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     decisionError.value = ''
     lastTeamRun.value = null
     teamDecisionError.value = ''
-    logs.value = []
-    logsError.value = ''
-    viewedStepId.value = null
+    resetLogs()
   }
 
-  /** 选中一个会话：清掉上一场的执行痕迹，立刻拉一次审计流并开始轮询 */
+  /** 选中一个会话：清掉上一场的执行痕迹，立刻取一页审计流并开始轮询 */
   const selectSession = (sessionId: string): void => {
     stopAuditPolling()
     // 暂停是针对「正在看的那份列表」的；换会话就恢复自动刷新
@@ -339,9 +607,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     decisionError.value = ''
     lastTeamRun.value = null
     teamDecisionError.value = ''
-    logs.value = []
-    logsError.value = ''
-    viewedStepId.value = null
+    resetLogs()
     if (!sessionId) return
     void fetchLogs()
     startAuditPolling()
@@ -750,10 +1016,12 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     }
   }
 
-  /** 改回合过滤并立刻按新过滤拉一次（轮询继续按新过滤跑） */
+  /** 改回合过滤：换了一个范围，已加载的行清掉重新取（暂停刷新时也取——是用户主动换的） */
   const setLogRoundFilter = (round: number | undefined): void => {
+    if (logRoundFilter.value === round) return
     logRoundFilter.value = round
-    void fetchLogs()
+    resetLogs()
+    void fetchLogs({ force: true })
   }
 
   /** 回看某一步（视口画那一步的快照）；传 null 回到跟随最新 */
@@ -761,7 +1029,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     viewedStepId.value = id
   }
 
-  /** 暂停 / 恢复审计流刷新；恢复时立刻拉一次最新（轮询本身没停，只是暂停期间不拉） */
+  /** 暂停 / 恢复审计流刷新；恢复时立刻把暂停期间落下的行补上（轮询本身没停，只是暂停期间不拉） */
   const setAuditPaused = (paused: boolean): void => {
     if (auditPaused.value === paused) return
     auditPaused.value = paused
@@ -882,7 +1150,12 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     repairHint,
     listError,
     logs,
+    logsTotal,
+    logsHasOlder,
+    logsLoading,
     logsError,
+    olderLogsLoading,
+    olderLogsError,
     logRoundFilter,
     auditPaused,
     stepping,
@@ -898,6 +1171,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     viewedStepId,
     viewedStep,
     isReplaying,
+    viewedSnapshot,
+    snapshotPending,
     newerStepCount,
     viewportObservation,
     viewportHud,
@@ -922,6 +1197,10 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     setLogRoundFilter,
     setAuditPaused,
     viewStep,
+    loadOlderLogs,
+    loadStepSnapshot,
+    retryStepSnapshot,
+    stepSnapshotState,
     fetchMemories,
     createMemory,
     deleteMemory,

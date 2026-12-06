@@ -435,15 +435,20 @@ def test_reset_echoes_params_and_bumps_round(gym: TestClient):
     assert reset["forceLimit"] == created["forceLimit"]
 
 
+def _page(gym: TestClient, session_id: str, query: str = "") -> dict:
+    response = gym.get(f"/api/gym/sessions/{session_id}/logs{query}")
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
 def test_logs_endpoint_returns_steps(gym: TestClient):
     created = _create(gym)
     session_id = created["sessionId"]
     gym.post(f"/api/gym/sessions/{session_id}/step", json={"forceX": 5.0, "forceZ": 0.0})
     gym.post(f"/api/gym/sessions/{session_id}/step", json={"forceX": 999.0, "forceZ": 0.0})
 
-    response = gym.get(f"/api/gym/sessions/{session_id}/logs")
-    assert response.status_code == 200
-    rows = response.json()
+    page = _page(gym, session_id)
+    rows = page["items"]
     assert len(rows) == 2
     assert rows[0]["applied"] is True
     assert rows[1]["applied"] is False
@@ -451,6 +456,8 @@ def test_logs_endpoint_returns_steps(gym: TestClient):
     # 力上限 = 30 × 运行时质量（≈15.7N，见 test_force_limit_equals_max_accel_times_runtime_mass），
     # 不硬编码 30.0——与 create 回显同一份真相
     assert rows[0]["forceLimit"] == created["forceLimit"]
+    # 一页的三个数：一共多少行、两头还有没有没取到的
+    assert (page["total"], page["hasOlder"], page["hasNewer"]) == (2, False, False)
 
 
 def test_logs_limit_validation(gym: TestClient):
@@ -463,9 +470,8 @@ def test_logs_limit_validation(gym: TestClient):
 def test_logs_unknown_round_is_empty(gym: TestClient):
     session_id = _create(gym)["sessionId"]
     gym.post(f"/api/gym/sessions/{session_id}/step", json={"forceX": 5.0, "forceZ": 0.0})
-    response = gym.get(f"/api/gym/sessions/{session_id}/logs?round=99")
-    assert response.status_code == 200
-    assert response.json() == []
+    page = _page(gym, session_id, "?round=99")
+    assert page == {"items": [], "total": 0, "hasOlder": False, "hasNewer": False}
 
 
 def test_logs_round_filter_after_reset(gym: TestClient):
@@ -474,8 +480,11 @@ def test_logs_round_filter_after_reset(gym: TestClient):
     gym.post(f"/api/gym/sessions/{session_id}/reset")
     gym.post(f"/api/gym/sessions/{session_id}/step", json={"forceX": 5.0, "forceZ": 0.0})
 
-    assert len(gym.get(f"/api/gym/sessions/{session_id}/logs?round=0").json()) == 1
-    assert len(gym.get(f"/api/gym/sessions/{session_id}/logs?round=1").json()) == 1
+    assert len(_page(gym, session_id, "?round=0")["items"]) == 1
+    assert len(_page(gym, session_id, "?round=1")["items"]) == 1
+    # 总数跟着范围走：带了回合过滤只数那一回合的行
+    assert _page(gym, session_id, "?round=0")["total"] == 1
+    assert _page(gym, session_id)["total"] == 2
 
 
 def test_logs_cross_owner_is_404(gym: TestClient):
@@ -506,17 +515,17 @@ def test_logs_survive_session_deletion(gym: TestClient):
 
     response = gym.get(f"/api/gym/sessions/{session_id}/logs")
     assert response.status_code == 200
-    assert [row["applied"] for row in response.json()] == [True, False]
+    assert [row["applied"] for row in response.json()["items"]] == [True, False]
 
     # 别的 owner 查这个已销毁的 id：一行都拿不到
     other = gym.get(f"/api/gym/sessions/{session_id}/logs", headers={"X-Owner-Token": OTHER_OWNER})
     assert other.status_code == 200
-    assert other.json() == []
+    assert other.json() == {"items": [], "total": 0, "hasOlder": False, "hasNewer": False}
 
 
 def test_logs_of_unknown_session_is_empty(gym: TestClient):
-    """已销毁与从未存在分不开，所以都按「没有轨迹」处理：200 + 空列表。"""
+    """已销毁与从未存在分不开，所以都按「没有轨迹」处理：200 + 空页。"""
     response = gym.get("/api/gym/sessions/never-existed/logs")
 
     assert response.status_code == 200
-    assert response.json() == []
+    assert response.json() == {"items": [], "total": 0, "hasOlder": False, "hasNewer": False}

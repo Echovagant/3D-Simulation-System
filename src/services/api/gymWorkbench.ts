@@ -12,6 +12,9 @@
  * 2. step 的动作不是任意 JSON：单智能体是 `{ forceX, forceZ }`（牛顿），
  *    多智能体是 `{ actions: [{ agentUuid, forceX, forceZ }] }`。
  *    越界力回 422 `gym_force_out_of_range`，message 即修复指令原文。
+ * 3. `/api/gym/sessions/{id}/logs` 回的是**一页** `{ items, total, hasOlder, hasNewer }`：
+ *    行按写入先后排、不带快照（每行只说有没有快照、智能体在哪）；要看某一步的场地，
+ *    拿行号单取 `/logs/{logId}`。不给游标时取的是最新的几行。
  *
  * 多智能体：create 可带 `agents: [{ uuid, target }]`；观测里多一个
  * `agents` 数组（每个受控物体的位置/目标/距离/是否完成），单智能体字段保留为
@@ -196,7 +199,7 @@ export interface GymSessionSummary {
 /** 审计行上的来源类别：比请求多一类 client（没带来源的调用），旧行为 null */
 export type GymStepLogSource = GymStepSourceKind | 'client'
 
-/** 一步动作的审计留档 */
+/** 一步动作的审计留档——列表口径，不带快照 */
 export interface GymStepLogItem {
   id: number
   ts: string
@@ -220,16 +223,41 @@ export interface GymStepLogItem {
   source: GymStepLogSource | null
   /** 来源明细（去掉 kind），旧行为 null */
   sourceMeta: Omit<GymStepSource, 'kind'> | null
-  /** 这一步之后的全场观测，形状与 step 响应里的 observation 相同；旧行为 null */
+  /** 这一行智能体在走完这一步之后的位置（画轨迹线用）；没有快照的旧行为 null */
+  agentPosition: GymVec3 | null
+  /** 这一行留没留下快照。列表不带快照：要看某一步的场地，拿 id 调 getGymLog 单取 */
+  hasSnapshot: boolean
+  /** 列表不带快照，所以恒为 undefined——别从列表行上读快照，类型上也不让 */
+  snapshot?: undefined
+}
+
+/** 一步动作的审计留档——单行口径，带这一步之后的快照（旧行与没留下快照的行是 null） */
+export interface GymStepLogDetail extends Omit<GymStepLogItem, 'snapshot'> {
   snapshot: GymObservation | null
+}
+
+/** 审计日志的一页 */
+export interface GymLogPage {
+  /** 页内的行，按写入先后（最新的在最后） */
+  items: GymStepLogItem[]
+  /** 这个范围（会话 + 回合过滤）里后端一共有多少行，与游标无关 */
+  total: number
+  /** 比这一页最早的还早的行还没取到 */
+  hasOlder: boolean
+  /** 比这一页最晚还新的行还没取到 */
+  hasNewer: boolean
 }
 
 /** 审计日志的查询参数（归属过滤由 X-Owner-Token + 会话路径承担） */
 export interface GymLogQuery {
   /** 只看某一回合（0 起）；不传 = 全部 */
   round?: number
-  /** 最多取多少条（后端默认 200，上限 1000） */
+  /** 最多取多少行（后端默认 200，上限 1000） */
   limit?: number
+  /** 只取这一行之后的，从早到晚（增量轮询用）；不传 = 取最新的几行 */
+  afterId?: number
+  /** 只取这一行之前的（往前翻页用） */
+  beforeId?: number
 }
 
 /** 基础路径（router prefix 是 /gym，全局前缀 /api） */
@@ -304,20 +332,35 @@ export const stepGymSessionBatch = (
     body: JSON.stringify({ actions, ...(source ? { source } : {}) }),
   })
 
-/** 取一个会话的动作审计日志（按 ts 升序，最新的在最后） */
+/**
+ * 取一页审计日志。页内按写入先后（最新的在最后）；不给游标时取的是最新的几行，
+ * 不是最早的几行——会话默认 300 步，只取「前 200 条」的话第 201 步之后永远看不到。
+ */
 export const listGymLogs = (
   ownerToken: string,
   sessionId: string,
   query?: GymLogQuery,
-): Promise<GymStepLogItem[]> => {
+): Promise<GymLogPage> => {
   const search = new URLSearchParams()
   if (query?.round !== undefined) search.set('round', String(query.round))
   if (query?.limit !== undefined) search.set('limit', String(query.limit))
+  if (query?.afterId !== undefined) search.set('afterId', String(query.afterId))
+  if (query?.beforeId !== undefined) search.set('beforeId', String(query.beforeId))
   const qs = search.toString()
-  return apiRequest<GymStepLogItem[]>(`${sessionPath(sessionId)}/logs${qs ? `?${qs}` : ''}`, {
+  return apiRequest<GymLogPage>(`${sessionPath(sessionId)}/logs${qs ? `?${qs}` : ''}`, {
     headers: ownerHeaders(ownerToken),
   })
 }
+
+/** 按 id 取一行审计留档，带这一步之后的快照（回放某一步时才取，列表不带） */
+export const getGymLog = (
+  ownerToken: string,
+  sessionId: string,
+  logId: number,
+): Promise<GymStepLogDetail> =>
+  apiRequest<GymStepLogDetail>(`${sessionPath(sessionId)}/logs/${logId}`, {
+    headers: ownerHeaders(ownerToken),
+  })
 
 /** 销毁会话；后端回 204（无响应体） */
 export const deleteGymSession = (ownerToken: string, sessionId: string): Promise<void> =>

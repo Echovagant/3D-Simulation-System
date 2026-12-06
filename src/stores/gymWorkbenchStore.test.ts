@@ -116,9 +116,66 @@ const logItem = (overrides: Partial<GymStepLogItem> = {}): GymStepLogItem => ({
   latencyMs: 12,
   source: 'manual',
   sourceMeta: null,
-  snapshot: null,
+  agentPosition: null,
+  hasSnapshot: false,
   ...overrides,
 })
+
+/**
+ * 审计日志的「假后端」：列表端点按游标回页，单行端点按行号回带快照的那一行。
+ * 与真后端同一套规则——不给游标取最新的 limit 行，给了 afterId / beforeId 就按它截。
+ * 用例里改 `logsNow` / `snapshotsNow` 就能造「又来了几步」「一行还没写完」。
+ */
+let logsNow: GymStepLogItem[] = []
+let snapshotsNow: Record<number, unknown> = {}
+
+/** 真后端回的是序列化过的一份：这里也过一遍 JSON，免得用例里拿到的是同一个对象 */
+const overTheWire = (body: unknown): Response => jsonResponse(JSON.parse(JSON.stringify(body)))
+
+const serveLogs = (url: URL): Response => {
+  const single = url.pathname.match(/^\/api\/gym\/sessions\/[^/]+\/logs\/(\d+)$/)
+  if (single) {
+    const id = Number(single[1])
+    const row = logsNow.find((item) => item.id === id)
+    return overTheWire({ ...(row ?? logItem({ id })), snapshot: snapshotsNow[id] ?? null })
+  }
+  const limit = Number(url.searchParams.get('limit') ?? 200)
+  const afterId = url.searchParams.get('afterId')
+  const beforeId = url.searchParams.get('beforeId')
+  let rows = logsNow
+  if (url.searchParams.has('round')) {
+    rows = rows.filter((item) => item.roundIndex === Number(url.searchParams.get('round')))
+  }
+  // 总数是整个范围的行数，与游标无关
+  const total = rows.length
+  if (afterId !== null) rows = rows.filter((item) => item.id > Number(afterId))
+  if (beforeId !== null) rows = rows.filter((item) => item.id < Number(beforeId))
+  const items = afterId !== null ? rows.slice(0, limit) : rows.slice(-limit)
+  const more = rows.length > items.length
+  return overTheWire({
+    items,
+    total,
+    hasOlder: afterId === null && more,
+    hasNewer: afterId !== null && more,
+  })
+}
+
+/** 一串写完的行：行号从 1 起，步号 0 起 */
+const rowsOf = (count: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogItem[] =>
+  Array.from({ length: count }, (_, index) =>
+    logItem({ id: index + 1, stepIndex: index, ...overrides }),
+  )
+
+/** 列表端点被请求过的 URL（去掉查询串以外的一切前缀） */
+const listCalls = (fetchMock: ReturnType<typeof vi.fn>, sessionId = 'sess-1'): string[] =>
+  fetchMock.mock.calls
+    .map(([input]) => String(input))
+    .filter(
+      (url) =>
+        url.includes(`/api/gym/sessions/${sessionId}/logs?`) ||
+        url.endsWith(`/api/gym/sessions/${sessionId}/logs`),
+    )
+    .map((url) => url.slice(url.indexOf('/api/')))
 
 /**
  * 按路径+方法路由的 fetch 替身。step 的返回由 `stepMode` 控制，
@@ -184,8 +241,8 @@ const installFetch = (): ReturnType<typeof vi.fn> => {
       delete (rest as { sessionId?: string }).sessionId
       return jsonResponse(rest)
     }
-    if (path === '/api/gym/sessions/sess-1/logs' && method === 'GET') {
-      return jsonResponse([logItem()])
+    if (/\/api\/gym\/sessions\/[^/]+\/logs(\/\d+)?$/.test(path) && method === 'GET') {
+      return serveLogs(url)
     }
     if (path === '/api/gym/sessions/sess-1' && method === 'DELETE') {
       sessionsNow = []
@@ -206,11 +263,8 @@ const installFetch = (): ReturnType<typeof vi.fn> => {
   return fetchMock
 }
 
-/** 数一数打到审计日志端点的请求数 */
-const countLogCalls = (fetchMock: ReturnType<typeof vi.fn>): number =>
-  fetchMock.mock.calls.filter(
-    ([input]) => String(input).includes('/api/gym/sessions/sess-1/logs'),
-  ).length
+/** 数一数打到审计日志列表端点的请求数（单行取快照的不算） */
+const countLogCalls = (fetchMock: ReturnType<typeof vi.fn>): number => listCalls(fetchMock).length
 
 /** 数一数打到 step 端点的请求数 */
 const countStepCalls = (fetchMock: ReturnType<typeof vi.fn>): number =>
@@ -234,6 +288,8 @@ describe('gymWorkbenchStore', () => {
     sessionsNow = []
     knowledgeNow = []
     knowledgeFails = false
+    logsNow = [logItem()]
+    snapshotsNow = {}
     vi.restoreAllMocks()
   })
 
@@ -351,12 +407,13 @@ describe('gymWorkbenchStore', () => {
     expect(body.source).toEqual({ kind: 'manual' })
   })
 
-  it('回看某一步：视口画那一步的快照、读数与轨迹跟着走；自己发动作后回到最新', async () => {
+  it('回看某一步：那一步的快照按行号单取，视口画它、读数与轨迹跟着走；自己发动作后回到最新', async () => {
+    snapshotsNow = { 1: snapshotAt(0.2), 3: snapshotAt(0.9) }
     const store = sessionWithLogs([
-      logItem({ id: 1, snapshot: snapshotAt(0.2) }),
+      logItem({ id: 1, hasSnapshot: true, agentPosition: { x: 0.2, y: 1, z: 0 } }),
       // 旧行：没有快照，轨迹线跳过它
       logItem({ id: 2, stepIndex: 1 }),
-      logItem({ id: 3, stepIndex: 2, snapshot: snapshotAt(0.9) }),
+      logItem({ id: 3, stepIndex: 2, hasSnapshot: true, agentPosition: { x: 0.9, y: 1, z: 0 } }),
     ])
     expect(store.isReplaying).toBe(false)
     expect(store.viewportObservation).toStrictEqual(store.lastObservation)
@@ -369,8 +426,18 @@ describe('gymWorkbenchStore', () => {
     store.viewStep(1)
 
     expect(store.isReplaying).toBe(true)
+    // 快照还在路上：画面先留住上一帧（这里是最新观测），读数如实说正在取
+    expect(store.viewportObservation).toStrictEqual(store.lastObservation)
+    expect(store.viewportHud).toMatchObject({
+      stepIndex: 0,
+      replaying: true,
+      hasSnapshot: false,
+      snapshotPending: true,
+    })
+    await vi.waitFor(() =>
+      expect(store.viewportHud).toMatchObject({ hasSnapshot: true, snapshotPending: false }),
+    )
     expect(store.viewportObservation).toStrictEqual(snapshotAt(0.2))
-    expect(store.viewportHud).toMatchObject({ stepIndex: 0, replaying: true, hasSnapshot: true })
     expect(store.newerStepCount).toBe(2)
     // 轨迹只画到正在看的那一步
     expect(store.viewportTrail).toEqual([{ x: 0.2, y: 0.04, z: 0 }])
@@ -387,12 +454,312 @@ describe('gymWorkbenchStore', () => {
     store.viewStep(1)
 
     expect(store.viewportObservation).toBeNull()
-    expect(store.viewportHud).toMatchObject({ replaying: true, hasSnapshot: false })
+    expect(store.viewportHud).toMatchObject({
+      replaying: true,
+      hasSnapshot: false,
+      snapshotPending: false,
+      snapshotError: null,
+    })
     expect(store.viewportTrail).toEqual([])
 
     store.selectSession('sess-2')
     expect(store.viewedStepId).toBeNull()
     expect(store.isReplaying).toBe(false)
+  })
+
+  describe('审计流的取法', () => {
+    /** 选中会话并等第一页落地 */
+    const openSession = async (sessionId = 'sess-1') => {
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      store.selectSession(sessionId)
+      await vi.waitFor(() => expect(store.logsLoading).toBe(false))
+      return { store, fetchMock }
+    }
+
+    /** 让挂着的 promise 链都跑完（假后端是异步的） */
+    const settle = async (): Promise<void> => {
+      for (let round = 0; round < 5; round += 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
+    }
+
+    it('300 步的会话：一进来 300 行全在，最新的 S299 看得到，总数写 300', async () => {
+      logsNow = rowsOf(300)
+      const { store, fetchMock } = await openSession()
+
+      expect(store.logs).toHaveLength(300)
+      expect(store.logsTotal).toBe(300)
+      expect(store.logsHasOlder).toBe(false)
+      expect(store.logs[0].stepIndex).toBe(0)
+      expect(store.logs.at(-1)?.stepIndex).toBe(299)
+      // 先取最新的 200 行，行数不多就把更早的 100 行一次取齐
+      expect(listCalls(fetchMock)).toEqual([
+        '/api/gym/sessions/sess-1/logs?limit=200',
+        '/api/gym/sessions/sess-1/logs?limit=1000&beforeId=101',
+      ])
+      store.dispose()
+    })
+
+    it('轮询只取新行：来了两步就多两行，已有的行不换对象', async () => {
+      vi.useFakeTimers()
+      logsNow = rowsOf(5)
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      store.selectSession('sess-1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.logs).toHaveLength(5)
+      const firstRow = store.logs[0]
+      const fifthRow = store.logs[4]
+      const baseline = listCalls(fetchMock).length
+
+      // 又来了两步
+      logsNow = [...rowsOf(5), ...rowsOf(7).slice(5)]
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+
+      expect(listCalls(fetchMock).slice(baseline)).toEqual([
+        '/api/gym/sessions/sess-1/logs?afterId=5',
+      ])
+      expect(store.logs).toHaveLength(7)
+      expect(store.logsTotal).toBe(7)
+      // 已有的行还是原来那几个对象：界面不白刷
+      expect(store.logs[0]).toBe(firstRow)
+      expect(store.logs[4]).toBe(fifthRow)
+
+      // 没有新行：什么都不动
+      const seventh = store.logs[6]
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+      expect(store.logs).toHaveLength(7)
+      expect(store.logs[6]).toBe(seventh)
+      store.dispose()
+    })
+
+    it('暂停期间落下的行，恢复后一次补齐', async () => {
+      vi.useFakeTimers()
+      logsNow = rowsOf(5)
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      store.selectSession('sess-1')
+      await vi.advanceTimersByTimeAsync(0)
+      store.setAuditPaused(true)
+
+      logsNow = rowsOf(8)
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS * 2)
+      expect(store.logs).toHaveLength(5)
+
+      store.setAuditPaused(false)
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(listCalls(fetchMock).at(-1)).toBe('/api/gym/sessions/sess-1/logs?afterId=5')
+      expect(store.logs).toHaveLength(8)
+      store.dispose()
+    })
+
+    it('一行还没写完（没有距离、没有快照）：下次轮询把它重新取成写完的样子', async () => {
+      vi.useFakeTimers()
+      const inFlight = logItem({ id: 2, stepIndex: 1, distance: null })
+      logsNow = [...rowsOf(1), inFlight]
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      store.selectSession('sess-1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.logs).toHaveLength(2)
+      const firstRow = store.logs[0]
+      const pendingRow = store.logs[1]
+
+      // 它一直没写完：每次轮询都重新取它，内容没变就不换对象
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+      expect(listCalls(fetchMock).at(-1)).toBe('/api/gym/sessions/sess-1/logs?afterId=1')
+      expect(store.logs[1]).toBe(pendingRow)
+
+      // 写完了：距离、位置、快照都有了
+      const settled = logItem({
+        id: 2,
+        stepIndex: 1,
+        hasSnapshot: true,
+        agentPosition: { x: 0.4, y: 1, z: 0 },
+      })
+      logsNow = [logsNow[0], settled]
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+
+      expect(store.logs[1]).toEqual(settled)
+      expect(store.logs[1]).not.toBe(pendingRow)
+      expect(store.logs[0]).toBe(firstRow)
+      // 写完之后游标越过它：之后的轮询从它后面取
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+      expect(listCalls(fetchMock).at(-1)).toBe('/api/gym/sessions/sess-1/logs?afterId=2')
+      store.dispose()
+    })
+
+    it('很长的会话不一次取齐：先给最新的 200 行，「加载更早」一页页接上来', async () => {
+      logsNow = rowsOf(2500)
+      const { store, fetchMock } = await openSession()
+
+      expect(store.logs).toHaveLength(200)
+      expect(store.logsTotal).toBe(2500)
+      expect(store.logsHasOlder).toBe(true)
+      expect(store.logs[0].id).toBe(2301)
+
+      expect(await store.loadOlderLogs()).toBe(true)
+      expect(store.logs).toHaveLength(1200)
+      expect(await store.loadOlderLogs()).toBe(true)
+      expect(await store.loadOlderLogs()).toBe(true)
+
+      expect(store.logs).toHaveLength(2500)
+      expect(store.logsHasOlder).toBe(false)
+      expect(listCalls(fetchMock).slice(1)).toEqual([
+        '/api/gym/sessions/sess-1/logs?limit=1000&beforeId=2301',
+        '/api/gym/sessions/sess-1/logs?limit=1000&beforeId=1301',
+        '/api/gym/sessions/sess-1/logs?limit=1000&beforeId=301',
+      ])
+      store.dispose()
+    })
+
+    it('取更早的一页失败：原因单独记下，已加载的行不动，还能再试', async () => {
+      logsNow = rowsOf(2500)
+      const { store, fetchMock } = await openSession()
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+      expect(await store.loadOlderLogs()).toBe(false)
+
+      expect(store.olderLogsError).toContain('后端不可达')
+      expect(store.olderLogsLoading).toBe(false)
+      expect(store.logs).toHaveLength(200)
+      expect(store.logsError).toBe('')
+
+      expect(await store.loadOlderLogs()).toBe(true)
+      expect(store.olderLogsError).toBe('')
+      expect(store.logs).toHaveLength(1200)
+      store.dispose()
+    })
+
+    it('换会话后晚到的旧响应作废：不会把上一个会话的行混进来', async () => {
+      logsNow = rowsOf(3)
+      let releaseSlow: (response: Response) => void = () => {}
+      const slow = new Promise<Response>((resolve) => {
+        releaseSlow = resolve
+      })
+      const fetchMock = installFetch()
+      // 第一个请求（sess-1 的第一页）压住不放
+      fetchMock.mockImplementationOnce(() => slow)
+      const store = useGymWorkbenchStore()
+      store.selectSession('sess-1')
+      expect(store.logsLoading).toBe(true)
+
+      // 等不及了，换到另一个会话
+      logsNow = rowsOf(2).map((row) => ({ ...row, sessionId: 'sess-2' }))
+      store.selectSession('sess-2')
+      await vi.waitFor(() => expect(store.logs).toHaveLength(2))
+
+      releaseSlow(jsonResponse({ items: rowsOf(7), total: 7, hasOlder: false, hasNewer: false }))
+      await settle()
+
+      expect(store.currentSessionId).toBe('sess-2')
+      expect(store.logs).toHaveLength(2)
+      expect(store.logs.every((row) => row.sessionId === 'sess-2')).toBe(true)
+      expect(store.logsTotal).toBe(2)
+      store.dispose()
+    })
+
+    it('第一页没取到：原因记下，「正在取」撤掉，下一次轮询重试第一页', async () => {
+      vi.useFakeTimers()
+      logsNow = rowsOf(3)
+      const fetchMock = installFetch()
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const store = useGymWorkbenchStore()
+      store.selectSession('sess-1')
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(store.logsLoading).toBe(false)
+      expect(store.logsError).toContain('后端不可达')
+      expect(store.logs).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(AUDIT_POLL_INTERVAL_MS)
+      expect(store.logsError).toBe('')
+      expect(store.logs).toHaveLength(3)
+      expect(listCalls(fetchMock).at(-1)).toBe('/api/gym/sessions/sess-1/logs?limit=200')
+      store.dispose()
+    })
+
+    it('「之后又有几步」按步数算，不按行数：多智能体一步有好几行', () => {
+      const store = sessionWithLogs([
+        logItem({ id: 1, stepIndex: 0, agentUuid: 'a' }),
+        logItem({ id: 2, stepIndex: 0, agentUuid: 'b' }),
+        logItem({ id: 3, stepIndex: 1, agentUuid: 'a' }),
+        logItem({ id: 4, stepIndex: 1, agentUuid: 'b' }),
+        logItem({ id: 5, stepIndex: 2, agentUuid: 'a' }),
+      ])
+
+      store.viewStep(1)
+      expect(store.newerStepCount).toBe(2)
+      store.viewStep(3)
+      expect(store.newerStepCount).toBe(1)
+      store.viewStep(5)
+      expect(store.newerStepCount).toBe(0)
+    })
+
+    it('回看时这一行有快照、单取却还是空的（取的时候它没写完）：行写完后重新取', async () => {
+      snapshotsNow = {}
+      const store = sessionWithLogs([logItem({ id: 1, hasSnapshot: true })])
+
+      store.viewStep(1)
+      await vi.waitFor(() => expect(store.viewedSnapshot).toEqual({ status: 'missing' }))
+
+      // 后端这时有了；这一行被重新取到（对象换了）就再取一次快照
+      snapshotsNow = { 1: snapshotAt(0.4) }
+      store.logs = [{ ...store.logs[0] }]
+      await vi.waitFor(() => expect(store.viewportObservation).toStrictEqual(snapshotAt(0.4)))
+    })
+
+    it('快照没取到：记下原因、画面留住上一帧，重试后取到', async () => {
+      snapshotsNow = { 1: snapshotAt(0.4) }
+      const store = sessionWithLogs([logItem({ id: 1, hasSnapshot: true })])
+      const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>
+      fetchMock.mockImplementationOnce(() =>
+        Promise.resolve(
+          jsonResponse({ error: { code: 'http_error', message: '后端出错', detail: null } }, 500),
+        ),
+      )
+
+      store.viewStep(1)
+      await vi.waitFor(() =>
+        expect(store.viewedSnapshot).toEqual({ status: 'error', error: '后端出错' }),
+      )
+      // 画面不闪成空场，读数如实说没取到
+      expect(store.viewportObservation).toStrictEqual(store.lastObservation)
+      expect(store.viewportHud).toMatchObject({
+        replaying: true,
+        hasSnapshot: false,
+        snapshotPending: false,
+        snapshotError: '后端出错',
+      })
+
+      await store.retryStepSnapshot('sess-1', store.viewedStep!)
+
+      expect(store.viewedSnapshot).toEqual({ status: 'ready', snapshot: snapshotAt(0.4) })
+      expect(store.viewportObservation).toStrictEqual(snapshotAt(0.4))
+      expect(store.viewportHud).toMatchObject({ hasSnapshot: true, snapshotError: null })
+      // 同一行不重复取：再调一次 loadStepSnapshot 不会再发请求
+      const calls = fetchMock.mock.calls.length
+      await store.loadStepSnapshot('sess-1', store.viewedStep!)
+      expect(fetchMock.mock.calls.length).toBe(calls)
+    })
+
+    it('回合过滤换了一个范围：已加载的行清掉重新取，暂停刷新时也取', async () => {
+      logsNow = [
+        ...rowsOf(3),
+        ...rowsOf(2).map((row) => ({ ...row, id: row.id + 3, roundIndex: 1 })),
+      ]
+      const { store, fetchMock } = await openSession()
+      store.setAuditPaused(true)
+
+      store.setLogRoundFilter(1)
+
+      await vi.waitFor(() => expect(store.logsTotal).toBe(2))
+      expect(listCalls(fetchMock).at(-1)).toBe('/api/gym/sessions/sess-1/logs?round=1&limit=200')
+      expect(store.logs.every((row) => row.roundIndex === 1)).toBe(true)
+      store.dispose()
+    })
   })
 
   it('reset 成功：参数回显与观测刷新', async () => {

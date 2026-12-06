@@ -640,10 +640,20 @@ class GymStepResponse(ApiModel):
     info: dict[str, Any]
 
 
+class GymVec3(ApiModel):
+    """三维坐标。审计行只带智能体位置（不带整份快照）时用它。"""
+
+    x: float
+    y: float
+    z: float
+
+
 class GymStepLogItem(ApiModel):
     """一步动作的审计留档。``agentUuid`` 为 None 表示旧行（多智能体上线前）。
 
     ``source`` / ``sourceMeta`` / ``snapshot`` 是后来补的留档，补之前写的行是 None。
+    列表接口不带 ``snapshot``（只给 ``hasSnapshot`` 与 ``agentPosition``），
+    要某一步的快照按 id 单取（``GET …/logs/{logId}``）。
     """
 
     id: int
@@ -666,8 +676,25 @@ class GymStepLogItem(ApiModel):
     # manual / llm / rule / client
     source: str | None = None
     source_meta: dict[str, Any] | None = None
+    # 这一行智能体在走完这一步之后的位置（取自快照）；没有快照的行是 None
+    agent_position: GymVec3 | None = None
+    # 这一行留没留下快照：False 的行回放不了
+    has_snapshot: bool = False
     # 这一步之后的全场观测，形状与 step 响应里的 observation 相同
     snapshot: dict[str, Any] | None = None
+
+
+class GymStepLogPage(ApiModel):
+    """审计日志的一页：行 + 这个范围里一共多少行 + 两头还有没有没取到的。"""
+
+    # 页内的行，按写入先后（最新的在最后）
+    items: list[GymStepLogItem]
+    # 这个 owner 的这个会话（带了回合过滤就只算那一回合）一共多少行，与游标无关
+    total: int
+    # 请求的范围里，比这一页最早的还早的行还没取到
+    has_older: bool
+    # 请求的范围里，比这一页最晚还新的行还没取到
+    has_newer: bool
 
 
 # --------------------------------------------------------------------------

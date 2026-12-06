@@ -35,6 +35,16 @@ export interface TrailPoint {
   z: number
 }
 
+/**
+ * 回看某一步时，它的快照处在什么状态。列表不带快照，看到哪一步才按 id 取哪一步。
+ * 取到的快照只在 ready 里；loading / missing / error 各有一句如实的说法。
+ */
+export type StepSnapshotState =
+  | { status: 'loading' }
+  | { status: 'ready'; snapshot: GymObservation }
+  | { status: 'missing' }
+  | { status: 'error'; error: string }
+
 const SOURCE_LABELS: Record<GymStepLogSource, string> = {
   manual: '人工',
   llm: 'LLM',
@@ -46,9 +56,9 @@ const SOURCE_LABELS: Record<GymStepLogSource, string> = {
 export const sourceLabel = (source: GymStepLogSource | null): string =>
   source ? SOURCE_LABELS[source] : '未记录'
 
-/** 某一步当时的场地：有快照就是那一步之后的观测，旧行返回 null */
-export const observationOfStep = (row: Pick<GymStepLogItem, 'snapshot'>): GymObservation | null =>
-  row.snapshot
+/** 某一步当时的场地：快照取到了就是那一步之后的观测，旧行与还没取到的是 null */
+const observationOfStep = (state: StepSnapshotState | undefined): GymObservation | null =>
+  state?.status === 'ready' ? state.snapshot : null
 
 /** 定点小数，不补零：1.5 而不是 1.50 */
 const fixed = (value: number, digits: number): string => Number(value.toFixed(digits)).toString()
@@ -113,9 +123,12 @@ export const sourceDetailLines = (
   return lines
 }
 
-/** 步详情里「观测」一栏：这个智能体在这一步之后的位置、速度与距离 */
-export const observationLines = (row: GymStepLogItem): Array<{ label: string; value: string }> => {
-  const observation = observationOfStep(row)
+/** 步详情里「观测」一栏：这个智能体在这一步之后的位置、速度与距离；快照没取到就是空 */
+export const observationLines = (
+  row: Pick<GymStepLogItem, 'agentUuid'>,
+  state: StepSnapshotState | undefined = undefined,
+): Array<{ label: string; value: string }> => {
+  const observation = observationOfStep(state)
   if (!observation) return []
   const agentView = observation.agents?.find((item) => item.uuid === row.agentUuid)
   const body = agentView ?? observation.agent
@@ -133,10 +146,12 @@ export const observationLines = (row: GymStepLogItem): Array<{ label: string; va
 
 /**
  * 轨迹线：一个受控物体从开局走到某一步（含）的位置序列。
- * 没有快照的行跳过；到这一步都没有快照就是空数组——画不出就不画。
+ * 位置用每一行自带的 agentPosition（列表就带，不必为了画线去取每一步的快照）；
+ * 没有快照的行跳过，到这一步都没有就是空数组——画不出就不画。
+ * 多智能体会话里，别的智能体的行不算在这个物体的轨迹里。
  */
 export const trailPoints = (
-  rows: Pick<GymStepLogItem, 'id' | 'agentUuid' | 'snapshot'>[],
+  rows: Pick<GymStepLogItem, 'id' | 'agentUuid' | 'agentPosition'>[],
   agentUuid: string | null,
   upToId: number | null = null,
 ): TrailPoint[] => {
@@ -144,12 +159,9 @@ export const trailPoints = (
   const points: TrailPoint[] = []
   for (const row of rows) {
     if (upToId !== null && row.id > upToId) break
-    const observation = row.snapshot
-    if (!observation) continue
-    const agent =
-      observation.agents?.find((item) => item.uuid === agentUuid) ??
-      observation.objects.find((item) => item.uuid === agentUuid)
-    if (agent) points.push({ x: agent.position.x, y: 0.04, z: agent.position.z })
+    if (row.agentUuid !== null && row.agentUuid !== agentUuid) continue
+    const position = row.agentPosition
+    if (position) points.push({ x: position.x, y: 0.04, z: position.z })
   }
   return points
 }

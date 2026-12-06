@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import WorkbenchStepDetail from './WorkbenchStepDetail.vue'
 import type { GymObservation, GymStepLogItem } from '@/services/api/gymWorkbench'
+import type { StepSnapshotState } from '@/services/gym/stepTrace'
 
 /**
  * 一步的只读详情：结果、这一步之后的观测、动作、来源。
  * 评测台把它停靠在视口旁边，批量评测结果里内嵌在某一行下面。
+ * 审计列表不带快照：这一步的场地由调用方按行号取好了交进来（snapshotState）。
  */
 
 const row = (overrides: Partial<GymStepLogItem> = {}): GymStepLogItem => ({
@@ -29,7 +31,8 @@ const row = (overrides: Partial<GymStepLogItem> = {}): GymStepLogItem => ({
   latencyMs: 12,
   source: 'manual',
   sourceMeta: null,
-  snapshot: null,
+  agentPosition: null,
+  hasSnapshot: false,
   ...overrides,
 })
 
@@ -48,25 +51,36 @@ const snapshotAt = (x: number): GymObservation => {
 }
 
 /** 挂上一步的详情（必填的只有 row） */
-const mountDetail = (overrides: Partial<GymStepLogItem>, extra: { closable?: boolean } = {}) =>
-  mount(WorkbenchStepDetail, { props: { row: row(overrides), ...extra } })
+const mountDetail = (
+  overrides: Partial<GymStepLogItem>,
+  extra: { closable?: boolean; snapshotState?: StepSnapshotState } = {},
+) => mount(WorkbenchStepDetail, { props: { row: row(overrides), ...extra } })
 
 const textOf = (wrapper: ReturnType<typeof mount>) => wrapper.text().replace(/\s+/g, ' ')
+const snapshotText = (wrapper: ReturnType<typeof mount>) =>
+  wrapper.find('[data-testid="wb-step-snapshot"]').text().replace(/\s+/g, ' ')
 
 describe('WorkbenchStepDetail', () => {
   it('LLM 的一步：结果、这一步之后的观测、动作、来源（模型、提示词版本、收窄前的力、用量、原话）', () => {
-    const wrapper = mountDetail({
-      source: 'llm',
-      snapshot: snapshotAt(1.2),
-      sourceMeta: {
-        model: 'stub-model',
-        providerId: 'minimax',
-        promptVersion: 'force-decision@789cd30f21f2',
-        clamped: true,
-        clampedFrom: { x: 40, z: 0 },
-        promptTokens: 31,
-        completionTokens: 7,
-        raw: '{"forceX": 40, "forceZ": 0}',
+    const snapshot = snapshotAt(1.2)
+    const wrapper = mount(WorkbenchStepDetail, {
+      props: {
+        row: row({
+          source: 'llm',
+          hasSnapshot: true,
+          agentPosition: { x: 1.2, y: 0.5, z: 0 },
+          sourceMeta: {
+            model: 'stub-model',
+            providerId: 'minimax',
+            promptVersion: 'force-decision@789cd30f21f2',
+            clamped: true,
+            clampedFrom: { x: 40, z: 0 },
+            promptTokens: 31,
+            completionTokens: 7,
+            raw: '{"forceX": 40, "forceZ": 0}',
+          },
+        }),
+        snapshotState: { status: 'ready', snapshot },
       },
     })
     const text = textOf(wrapper)
@@ -90,6 +104,42 @@ describe('WorkbenchStepDetail', () => {
     expect(text).toContain('{"forceX": 40, "forceZ": 0}')
     // 默认不带「收起」
     expect(wrapper.find('.wb-step-close').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('快照在路上、没取到、这一步没有、还没取：各说一句实话，不把「在取」说成「没有」', () => {
+    const loading = mountDetail({ hasSnapshot: true }, { snapshotState: { status: 'loading' } })
+    expect(snapshotText(loading)).toBe('正在取这一步的快照…')
+    expect(loading.text()).not.toContain('没有留下观测快照')
+    loading.unmount()
+
+    const failed = mountDetail(
+      { hasSnapshot: true },
+      { snapshotState: { status: 'error', error: '后端不可达' } },
+    )
+    expect(snapshotText(failed)).toBe('快照没取到：后端不可达 重试')
+    failed.unmount()
+
+    const missing = mountDetail({ hasSnapshot: true }, { snapshotState: { status: 'missing' } })
+    expect(snapshotText(missing)).toBe('这一步没有留下观测快照，回放不了')
+    missing.unmount()
+
+    // 这一行有快照，但调用方没把快照的状态交进来：说「还没取」，不说「没有」
+    const notRequested = mountDetail({ hasSnapshot: true })
+    expect(snapshotText(notRequested)).toBe('这一步的快照还没取')
+    notRequested.unmount()
+  })
+
+  it('快照没取到时点「重试」发出 retrySnapshot', async () => {
+    const wrapper = mountDetail(
+      { hasSnapshot: true },
+      { snapshotState: { status: 'error', error: '后端不可达' } },
+    )
+
+    await wrapper.find('.wb-step-retry').trigger('click')
+
+    expect(wrapper.emitted('retrySnapshot')).toHaveLength(1)
+    wrapper.unmount()
   })
 
   it('被拒的一步：结果写被拒、物理没有推进，错误码翻成白话', () => {

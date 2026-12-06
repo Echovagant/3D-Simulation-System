@@ -176,7 +176,7 @@ def test_per_agent_force_limit_all_or_nothing(gym: TestClient):
         item for item in gym.get("/api/gym/sessions").json() if item["sessionId"] == session_id
     )
     assert session["step"] == 0
-    logs = gym.get(f"/api/gym/sessions/{session_id}/logs").json()
+    logs = gym.get(f"/api/gym/sessions/{session_id}/logs").json()["items"]
     assert len(logs) == 1
     assert logs[0]["agentUuid"] == "b"
     assert logs[0]["applied"] is False
@@ -280,6 +280,6 @@ def test_audit_rows_carry_agent_uuid(gym: TestClient):
         json={"forceX": 3.0, "forceZ": 0.0},
     )
 
-    logs = gym.get(f"/api/gym/sessions/{session_id}/logs").json()
+    logs = gym.get(f"/api/gym/sessions/{session_id}/logs").json()["items"]
     assert len(logs) == 1
     assert logs[0]["agentUuid"] == "a"

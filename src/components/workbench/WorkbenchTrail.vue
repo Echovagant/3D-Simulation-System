@@ -52,7 +52,11 @@
         <span>距目标（m）{{ spark.line ? `· 目标线 ${TARGET_DISTANCE} m` : '· 横轴是步数' }}</span>
         <span>{{ spark.line ? spark.minLabel : '' }}</span>
       </div>
-      <p v-if="spark.bars.length" class="wb-reward-caption">reward · 柱子向上为正、向下为负</p>
+      <p v-if="spark.bars.length" class="wb-reward-caption">
+        reward · 柱子向上为正、向下为负{{ spark.bucketed ? ' · 步数多，每根是连续几步的平均' : '' }}
+      </p>
+      <!-- 曲线只有后半段时（更早的行没加载）如实说从哪一步画起 -->
+      <p v-if="note" class="wb-reward-caption" data-testid="wb-trail-note">{{ note }}</p>
     </div>
 
     <div class="wb-log-scroll">
@@ -102,10 +106,28 @@
             </tr>
             <tr v-if="expandable && expandedId === item.id" class="wb-log-detail">
               <td colspan="5">
-                <WorkbenchStepDetail :row="item" />
+                <WorkbenchStepDetail
+                  :row="item"
+                  :snapshot-state="snapshotStateOf?.(item)"
+                  @retry-snapshot="emit('retrySnapshot', item.id)"
+                />
               </td>
             </tr>
           </template>
+          <!-- 更早的行没加载时，表格末尾给一个入口（表格最新在上，更早的行接在下面） -->
+          <tr v-if="olderCount > 0 || olderError" class="wb-log-older">
+            <td colspan="5">
+              <button
+                type="button"
+                class="wb-load-older"
+                :disabled="olderLoading"
+                @click="emit('loadOlder')"
+              >
+                {{ olderLoading ? '正在取更早的条目…' : `加载更早的 ${olderCount} 条` }}
+              </button>
+              <span v-if="olderError" class="wb-load-older-error">{{ olderError }}</span>
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -115,7 +137,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { GymStepLogItem } from '@/services/api/gymWorkbench'
-import { sourceLabel } from '@/services/gym/stepTrace'
+import { sourceLabel, type StepSnapshotState } from '@/services/gym/stepTrace'
 import WorkbenchStepDetail from './WorkbenchStepDetail.vue'
 
 /**
@@ -125,6 +147,7 @@ import WorkbenchStepDetail from './WorkbenchStepDetail.vue'
  * （评测台的审计流面板，或批量评测结果里某一次 run 的回看）。
  * 行的顺序照传入的样子渲染；曲线按时间先后画。
  * 选中的行下面可以内嵌这一步的只读详情（WorkbenchStepDetail）；不要内嵌时关掉 expandable。
+ * 更早的行没加载时由调用方告诉它还剩多少，表格末尾出「加载更早」，点了交给调用方去取。
  */
 // 布尔入参不传时 Vue 会把它当成 false，所以默认值必须写在 withDefaults 里，不能用 ?? 兜
 const props = withDefaults(
@@ -142,8 +165,18 @@ const props = withDefaults(
      * （评测台把它停靠在视口旁边，右栏表格窄，展开会被挤到折叠线以下）
      */
     expandable?: boolean
+    /** 曲线下方的一句说明（比如曲线只画了后半段时） */
+    note?: string
+    /** 比传入的行更早、还没加载的行数；0 = 都加载了，不出「加载更早」 */
+    olderCount?: number
+    /** 正在取更早的行 */
+    olderLoading?: boolean
+    /** 取更早的行失败的原因 */
+    olderError?: string
+    /** 某一行的快照取到哪一步了（内嵌详情要画这一步之后的场地）；不展开详情时不用给 */
+    snapshotStateOf?: (row: GymStepLogItem) => StepSnapshotState | undefined
   }>(),
-  { expandable: true },
+  { expandable: true, olderCount: 0, olderLoading: false },
 )
 
 const emit = defineEmits<{
@@ -151,6 +184,10 @@ const emit = defineEmits<{
   toggle: [id: number]
   /** 点了曲线：按横向位置找到最近的一步 */
   jump: [id: number]
+  /** 点了「加载更早」 */
+  loadOlder: []
+  /** 内嵌详情里快照没取到，用户点了重试 */
+  retrySnapshot: [id: number]
 }>()
 
 /** 成功判据：最终距离不超过这个数（与批量评测同一口径） */
@@ -188,6 +225,9 @@ const formatForce = (value: number): string =>
 /** 图表画布：上面一段画距离曲线，最下面一条留给「被拒」的红杠；reward 柱单独一条 */
 const SPARK = { width: 300, top: 4, bottom: 44, rewardBase: 10, rewardMax: 8 } as const
 
+/** reward 柱最多画这么多根；步数更多时每根代表连续几步的平均值 */
+const MAX_REWARD_BARS = 360
+
 interface RewardBar {
   key: string
   x: number
@@ -214,6 +254,7 @@ const spark = computed(() => {
     targetY: null as number | null,
     rejected,
     bars: [] as RewardBar[],
+    bucketed: false,
     maxLabel: '',
     minLabel: '',
     clickable: last >= 1,
@@ -239,16 +280,23 @@ const spark = computed(() => {
     )
   const rewardScale = Math.max(...rewards.map((entry) => Math.abs(entry.value)), 1e-9)
   const slot = SPARK.width / Math.max(last, 1)
-  const bars = rewards.map((entry) => {
-    const height = Math.max((Math.abs(entry.value) / rewardScale) * SPARK.rewardMax, 0.5)
-    return {
-      key: String(entry.item.id),
-      x: +(x(entry.index) - slot * 0.3).toFixed(1),
-      y: entry.value >= 0 ? SPARK.rewardBase - height : SPARK.rewardBase,
-      width: +(slot * 0.6).toFixed(1),
+  // 步数多于一根柱子能分到的像素时，每根代表连续几步的平均值——上万步也不铺上万个节点
+  const bucketSize = Math.ceil(rewards.length / MAX_REWARD_BARS)
+  const bars: RewardBar[] = []
+  for (let start = 0; start < rewards.length; start += bucketSize) {
+    const group = rewards.slice(start, start + bucketSize)
+    const value = group.reduce((sum, entry) => sum + entry.value, 0) / group.length
+    const height = Math.max((Math.abs(value) / rewardScale) * SPARK.rewardMax, 0.5)
+    const width = Math.max(slot * bucketSize * 0.6, 0.4)
+    const center = (x(group[0].index) + x(group[group.length - 1].index)) / 2
+    bars.push({
+      key: String(group[0].item.id),
+      x: +(center - width / 2).toFixed(1),
+      y: value >= 0 ? SPARK.rewardBase - height : SPARK.rewardBase,
+      width: +width.toFixed(1),
       height: +height.toFixed(1),
-    }
-  })
+    })
+  }
 
   return {
     ...base,
@@ -256,6 +304,7 @@ const spark = computed(() => {
     area,
     targetY: y(TARGET_DISTANCE),
     bars,
+    bucketed: bucketSize > 1,
     maxLabel: max.toFixed(2),
     minLabel: Math.min(...distances).toFixed(2),
   }
@@ -549,6 +598,40 @@ const onChartClick = (event: MouseEvent): void => {
 .wb-log-empty {
   padding: 10px 4px;
   color: var(--text-3);
+}
+
+/* 「加载更早」：表格末尾的一行，只有一个按钮和一句失败原因 */
+.wb-log-older td {
+  padding: 8px 4px;
+  text-align: center;
+  white-space: normal;
+}
+
+.wb-load-older {
+  padding: 3px 10px;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb-load-older:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.wb-load-older:disabled {
+  color: var(--text-3);
+  border-color: var(--border-subtle);
+  cursor: default;
+}
+
+.wb-load-older-error {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--danger);
 }
 
 /* 详情行：点一行才展开。底色用面板色，不用更亮的嵌入区色（见上面的对比度说明） */

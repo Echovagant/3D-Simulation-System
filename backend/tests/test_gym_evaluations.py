@@ -418,7 +418,7 @@ def test_worker_results_carry_session_id_and_their_trail_is_readable(
         f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
     )
     assert trail.status_code == 200
-    assert len(trail.json()) == run["steps"]
+    assert len(trail.json()["items"]) == run["steps"]
 
 
 def test_worker_records_where_each_rule_step_came_from(client: TestClient, fake_queue: FakePool):
@@ -445,13 +445,19 @@ def test_worker_records_where_each_rule_step_came_from(client: TestClient, fake_
     (run,) = body["runs"]
     trail = client.get(
         f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
-    ).json()
+    ).json()["items"]
     assert len(trail) == run["steps"] == 3
     for index, row in enumerate(trail):
         assert row["source"] == "rule"
         assert row["sourceMeta"] == {"policyId": "constant", "jobId": job_id}
-        assert row["snapshot"]["step"] == index + 1
-        assert row["snapshot"]["agent"]["uuid"] == row["agentUuid"]
+        # 列表不带快照：这一步之后的场地按 id 单取
+        snapshot = client.get(
+            f"/api/gym/sessions/{run['sessionId']}/logs/{row['id']}",
+            headers={"X-Owner-Token": OWNER},
+        ).json()["snapshot"]
+        assert snapshot["step"] == index + 1
+        assert snapshot["agent"]["uuid"] == row["agentUuid"]
+        assert row["agentPosition"] == snapshot["agent"]["position"]
 
 
 def test_worker_records_model_prompt_and_reuse_on_llm_steps(
@@ -497,7 +503,7 @@ def test_worker_records_model_prompt_and_reuse_on_llm_steps(
     assert run["success"] is False  # 6 步走不到 5 米外的目标：没报错，只是没到
     trail = client.get(
         f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
-    ).json()
+    ).json()["items"]
     assert len(trail) == run["steps"] == 6
 
     asked, reused = trail[0]["sourceMeta"], trail[1]["sourceMeta"]
@@ -565,7 +571,7 @@ def test_worker_cites_no_model_on_rule_fallback_steps(
     (run,) = body["runs"]
     trail = client.get(
         f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
-    ).json()
+    ).json()["items"]
     assert len(trail) == 6
     for row in trail:
         assert row["source"] == "llm"
@@ -605,7 +611,7 @@ def test_worker_cites_no_model_on_rule_fallback_steps(
     ).json()["runs"]
     (row,) = client.get(
         f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
-    ).json()
+    ).json()["items"]
     assert row["sourceMeta"]["providerId"] == "minimax"
     assert row["sourceMeta"]["model"] == "stub-model"
     assert row["sourceMeta"]["usedLlm"] is True
@@ -664,7 +670,7 @@ def test_worker_ties_each_llm_step_to_its_call_records(
     (run,) = body["runs"]
     trail = client.get(
         f"/api/gym/sessions/{run['sessionId']}/logs", headers={"X-Owner-Token": OWNER}
-    ).json()
+    ).json()["items"]
     assert len(trail) == 6
     assert asked == 2
 

@@ -16,8 +16,20 @@
         <span class="viewport-hud-distance">
           距目标 {{ hud.distance === null ? '—' : hud.distance.toFixed(2) }} m
         </span>
+        <!--
+          取快照的路上、没取到，画面都先留住上一帧，所以读数要如实说，
+          既不说「回看这一步」，也不说「这一步没有快照」
+        -->
         <span v-if="hud.replaying" class="viewport-hud-replay">
-          {{ hud.hasSnapshot ? '回看这一步' : '这一步没有快照' }}
+          {{
+            hud.snapshotError
+              ? '快照没取到'
+              : hud.snapshotPending
+                ? '正在取这一步的快照…'
+                : hud.hasSnapshot
+                  ? '回看这一步'
+                  : '这一步没有快照'
+          }}
         </span>
       </div>
     </div>
@@ -71,7 +83,7 @@ const metaLabel = computed(() => {
 })
 
 let renderer: THREE.WebGLRenderer | null = null
-let scene: THREE.Scene | null = null
+let threeScene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let controls: OrbitControls | null = null
 let objectGroup: THREE.Group | null = null
@@ -155,7 +167,7 @@ const disposeTrail = (): void => {
   const material = trailLine.material
   if (Array.isArray(material)) material.forEach((item) => item.dispose())
   else material.dispose()
-  scene?.remove(trailLine)
+  threeScene?.remove(trailLine)
   trailLine = null
 }
 
@@ -166,7 +178,7 @@ const disposeTrail = (): void => {
 const rebuildTrail = (): void => {
   disposeTrail()
   const points = props.trail ?? []
-  if (!scene || points.length < 2) return
+  if (!threeScene || points.length < 2) return
   const geometry = new THREE.BufferGeometry().setFromPoints(
     points.map((point) => new THREE.Vector3(point.x, point.y, point.z)),
   )
@@ -176,7 +188,7 @@ const rebuildTrail = (): void => {
     opacity: 0.85,
   })
   trailLine = new THREE.Line(geometry, material)
-  scene.add(trailLine)
+  threeScene.add(trailLine)
 }
 
 const resize = (): void => {
@@ -231,8 +243,8 @@ const init = (): void => {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
   host.value.appendChild(canvas)
 
-  scene = new THREE.Scene()
-  scene.background = new THREE.Color(0x12161c)
+  threeScene = new THREE.Scene()
+  threeScene.background = new THREE.Color(0x12161c)
   camera = new THREE.PerspectiveCamera(50, 1, 0.1, 300)
   camera.position.set(7, 7, 9)
 
@@ -242,15 +254,15 @@ const init = (): void => {
   controls.target.set(0, 0.6, 0)
   controls.update()
 
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.1))
+  threeScene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.1))
   const directional = new THREE.DirectionalLight(0xffffff, 1.2)
   directional.position.set(8, 12, 6)
-  scene.add(directional)
-  scene.add(new THREE.GridHelper(24, 24, 0x6f7c8c, 0x39414f))
+  threeScene.add(directional)
+  threeScene.add(new THREE.GridHelper(24, 24, 0x6f7c8c, 0x39414f))
 
   objectGroup = new THREE.Group()
   targetGroup = new THREE.Group()
-  scene.add(objectGroup, targetGroup)
+  threeScene.add(objectGroup, targetGroup)
   rebuildModel()
   rebuildTrail()
   resize()
@@ -267,7 +279,7 @@ const init = (): void => {
     // 后台标签页不重绘：省 GPU，也避免和背景/其他页面抢上下文
     if (document.hidden) return
     controls?.update()
-    if (renderer && scene && camera) renderer.render(scene, camera)
+    if (renderer && threeScene && camera) renderer.render(threeScene, camera)
   }
   loop()
 }
@@ -292,7 +304,7 @@ onBeforeUnmount(() => {
   renderer?.forceContextLoss?.()
   renderer?.domElement.remove()
   renderer = null
-  scene = null
+  threeScene = null
   camera = null
   controls = null
   objectGroup = null

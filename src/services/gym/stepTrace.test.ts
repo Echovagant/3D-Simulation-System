@@ -6,7 +6,6 @@ import {
   explainCallError,
   explainErrorCode,
   observationLines,
-  observationOfStep,
   provenanceOfProposal,
   sourceDetailLines,
   sourceLabel,
@@ -34,6 +33,7 @@ const snapshotAt = (x: number): GymObservation => ({
   distance: 5 - x,
 })
 
+/** 列表口径的一行：不带快照，只带这一步之后智能体在哪、有没有快照 */
 const row = (id: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogItem => ({
   id,
   ts: '2026-12-06T10:00:00',
@@ -54,8 +54,18 @@ const row = (id: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogIte
   latencyMs: 3,
   source: 'manual',
   sourceMeta: null,
-  snapshot: null,
+  agentPosition: null,
+  hasSnapshot: false,
   ...overrides,
+})
+
+/** 有快照的行：位置取自快照里这个智能体的位置 */
+const rowAt = (id: number, x: number, overrides: Partial<GymStepLogItem> = {}): GymStepLogItem =>
+  row(id, { agentPosition: { x, y: 0.5, z: 0 }, hasSnapshot: true, ...overrides })
+
+const ready = (snapshot: GymObservation): { status: 'ready'; snapshot: GymObservation } => ({
+  status: 'ready',
+  snapshot,
 })
 
 describe('sourceLabel', () => {
@@ -68,17 +78,9 @@ describe('sourceLabel', () => {
   })
 })
 
-describe('observationOfStep', () => {
-  it('有快照给快照，旧行给 null——不编', () => {
-    const snapshot = snapshotAt(1)
-    expect(observationOfStep(row(1, { snapshot }))).toBe(snapshot)
-    expect(observationOfStep(row(1))).toBeNull()
-  })
-})
-
 describe('observationLines', () => {
   it('写这个智能体在这一步之后的位置、速度与距目标', () => {
-    expect(observationLines(row(1, { snapshot: snapshotAt(1.25) }))).toEqual([
+    expect(observationLines(row(1), ready(snapshotAt(1.25)))).toEqual([
       { label: '位置', value: '(1.25, 0.5, 0) m' },
       { label: '速度', value: '(1.5, 0, -0.25) m/s' },
       { label: '距目标', value: '3.75 m' },
@@ -86,12 +88,15 @@ describe('observationLines', () => {
   })
 
   it('位置留到毫米：一步只挪几毫米时也看得出来', () => {
-    const lines = observationLines(row(1, { snapshot: snapshotAt(0.0042) }))
+    const lines = observationLines(row(1), ready(snapshotAt(0.0042)))
     expect(lines[0]).toEqual({ label: '位置', value: '(0.004, 0.5, 0) m' })
   })
 
-  it('没有快照就没有这几行', () => {
+  it('快照没取到、还在取、这一步没有快照，都不出这几行', () => {
     expect(observationLines(row(1))).toEqual([])
+    expect(observationLines(row(1), { status: 'missing' })).toEqual([])
+    expect(observationLines(row(1), { status: 'loading' })).toEqual([])
+    expect(observationLines(row(1), { status: 'error', error: '后端不可达' })).toEqual([])
   })
 })
 
@@ -265,13 +270,8 @@ describe('explainErrorCode', () => {
 })
 
 describe('trailPoints', () => {
-  it('从开局连到指定的那一步；没有快照的行跳过；不知道画谁就不画', () => {
-    const rows = [
-      row(1, { snapshot: snapshotAt(0.2) }),
-      row(2),
-      row(3, { snapshot: snapshotAt(0.9) }),
-      row(4, { snapshot: snapshotAt(1.4) }),
-    ]
+  it('从已加载的最早一行连到指定的那一步；没有快照的行跳过；不知道画谁就不画', () => {
+    const rows = [rowAt(1, 0.2), row(2), rowAt(3, 0.9), rowAt(4, 1.4)]
 
     expect(trailPoints(rows, 'agent-1', 3)).toEqual([
       { x: 0.2, y: 0.04, z: 0 },
@@ -280,9 +280,32 @@ describe('trailPoints', () => {
     expect(trailPoints(rows, 'agent-1')).toHaveLength(3)
     expect(trailPoints(rows, null)).toEqual([])
     expect(trailPoints(rows, 'nobody', 4)).toEqual([])
-    // 画面里只有墙的快照也画不出智能体的轨迹
-    expect(trailPoints([row(1, { snapshot: snapshotAt(0) })], 'wall')).toEqual([
-      { x: 0, y: 0.04, z: 3 },
+    expect(trailPoints([row(1), row(2)], 'agent-1')).toEqual([])
+  })
+
+  it('多智能体：每个物体只连自己的行，别的智能体的行不算进来', () => {
+    const rows = [
+      rowAt(1, 0, { agentUuid: 'a' }),
+      rowAt(2, 5, { agentUuid: 'b' }),
+      rowAt(3, 1, { agentUuid: 'a' }),
+      rowAt(4, 6, { agentUuid: 'b' }),
+    ]
+
+    expect(trailPoints(rows, 'a')).toEqual([
+      { x: 0, y: 0.04, z: 0 },
+      { x: 1, y: 0.04, z: 0 },
+    ])
+    expect(trailPoints(rows, 'b')).toEqual([
+      { x: 5, y: 0.04, z: 0 },
+      { x: 6, y: 0.04, z: 0 },
+    ])
+  })
+
+  it('多智能体上线之前的行没有 agentUuid：位置就是主智能体的，照画', () => {
+    const rows = [rowAt(1, 0.3, { agentUuid: null }), rowAt(2, 0.7, { agentUuid: null })]
+    expect(trailPoints(rows, 'agent-1')).toEqual([
+      { x: 0.3, y: 0.04, z: 0 },
+      { x: 0.7, y: 0.04, z: 0 },
     ])
   })
 })

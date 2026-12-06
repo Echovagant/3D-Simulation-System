@@ -44,17 +44,34 @@
 
     <p v-if="!store.currentSessionId" class="wb-empty-line">选中会话后这里开始滚动审计流。</p>
     <template v-else>
-      <p class="wb-poll-line" :class="{ error: Boolean(store.logsError) }">
+      <!-- 共多少条是后端数出来的总数，不是已加载的行数；更早的没加载时另起一行说 -->
+      <p
+        class="wb-poll-line"
+        :class="{ error: Boolean(store.logsError) }"
+        data-testid="wb-poll-line"
+      >
         <template v-if="store.logsError">{{ store.logsError }}</template>
-        <template v-else-if="store.auditPaused">已暂停刷新 · 停在 {{ store.logs.length }} 条</template>
-        <template v-else>每 {{ pollSeconds }} 秒轮询 · 共 {{ store.logs.length }} 条 · 最新在最上</template>
+        <template v-else-if="store.logsLoading">正在取审计流…</template>
+        <template v-else-if="store.auditPaused"
+          >已暂停刷新 · 停在 {{ store.logsTotal }} 条</template
+        >
+        <template v-else
+          >每 {{ pollSeconds }} 秒轮询 · 共 {{ store.logsTotal }} 条 · 最新在最上</template
+        >
       </p>
-      <!-- 回看某一步时：说清在看第几步、之后有没有新步，给一个显眼的「回到最新」 -->
+      <p v-if="olderCount > 0" class="wb-poll-line" data-testid="wb-loaded-line">
+        已显示最近 {{ store.logs.length }} 条，更早的还有 {{ olderCount }} 条
+      </p>
+      <!-- 回看某一步时：说清在看第几步、快照取到没有、之后有没有新步，给一个显眼的「回到最新」 -->
       <p v-if="store.isReplaying" class="wb-replay-line" data-testid="wb-replay-line">
         <span>
           回看 R{{ store.viewedStep?.roundIndex }}·S{{ store.viewedStep?.stepIndex }}
-          <template v-if="!store.viewedStep?.snapshot">· 没有快照</template>
-          <template v-else-if="store.newerStepCount > 0">· 之后又有 {{ store.newerStepCount }} 步</template>
+          <template v-if="store.snapshotPending">· 正在取快照…</template>
+          <template v-else-if="store.viewedSnapshot?.status === 'error'">· 快照没取到</template>
+          <template v-else-if="store.viewedSnapshot?.status !== 'ready'">· 没有快照</template>
+          <template v-else-if="store.newerStepCount > 0"
+            >· 之后又有 {{ store.newerStepCount }} 步</template
+          >
         </span>
         <button type="button" class="wb-mini-btn wb-resume-btn" @click="store.viewStep(null)">
           回到最新
@@ -62,7 +79,8 @@
       </p>
 
       <!--
-        表格按筛选结果显示，曲线始终画全程：筛「被拒」或「LLM」时也看得到这几步落在整局的什么位置。
+        表格按筛选结果显示，曲线画已加载的全程（更早的行没加载时在曲线下面写明）：
+        筛「被拒」或「LLM」时也看得到这几步落在整局的什么位置。
         换会话时整块重建，展开行与滚动位置自然归零。
         点一行 = 选中那一步：视口画它的快照，详情停靠在视口旁边（表格窄，不在这里展开）；
         再点一次或点「回到最新」取消，自己发了新动作也会取消。
@@ -73,9 +91,14 @@
         :series="store.logs"
         :expanded-id="store.viewedStepId"
         :expandable="false"
-        :empty-text="store.logs.length === 0 ? '还没有审计条目——发一个动作试试。' : '这个筛选下没有条目。'"
+        :empty-text="emptyText"
+        :note="chartNote"
+        :older-count="olderCount"
+        :older-loading="store.olderLogsLoading"
+        :older-error="store.olderLogsError"
         @toggle="toggleRow"
         @jump="jumpToRow"
+        @load-older="store.loadOlderLogs()"
       />
     </template>
   </section>
@@ -106,7 +129,10 @@ const roundModel = computed<number>({
   },
 })
 
-/** 结果过滤只在界面上做：一屏最多两百条，不用再打后端 */
+/**
+ * 结果过滤只在界面上做，筛的是已加载的行。行数不多的会话一进来就取齐了；
+ * 更早的行没加载时筛不到它们，空结果里会写明还有多少条没加载。
+ */
 type StatusFilter = 'all' | 'applied' | 'rejected' | 'ended'
 const statusModel = ref<StatusFilter>('all')
 
@@ -148,6 +174,28 @@ const visibleLogs = computed(() =>
     .filter((item) => matchesStatus(item, statusModel.value) && matchesSource(item, sourceModel.value))
     .reverse(),
 )
+
+/** 比已加载的行更早、还没取的行数（总数是后端数的，已加载的行不一定从头开始） */
+const olderCount = computed(() => Math.max(store.logsTotal - store.logs.length, 0))
+
+/** 曲线只有后半段时如实说从哪一步画起；行都加载了就不说 */
+const chartNote = computed(() => {
+  const first = store.logs[0]
+  if (!first || olderCount.value === 0) return ''
+  return `曲线从 R${first.roundIndex}·S${first.stepIndex} 画起（更早的 ${olderCount.value} 条没加载）`
+})
+
+/** 一行都没有时的话：在取、没取到、真的没有、被筛选筛光了，各说各的 */
+const emptyText = computed(() => {
+  if (store.logs.length > 0) {
+    return olderCount.value > 0
+      ? `已加载的条目里没有符合筛选的（更早的还有 ${olderCount.value} 条没加载）。`
+      : '这个筛选下没有条目。'
+  }
+  if (store.logsLoading) return '正在取审计流…'
+  if (store.logsError) return '审计流没取到，上面写了原因。'
+  return '还没有审计条目——发一个动作试试。'
+})
 
 /** 切换会话时把过滤重置：旧会话的回合号对不上新会话 */
 watch(

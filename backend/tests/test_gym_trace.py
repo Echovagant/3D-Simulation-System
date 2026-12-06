@@ -70,10 +70,21 @@ def _step(gym: TestClient, session_id: str, body: dict) -> object:
 
 
 def _logs(gym: TestClient, session_id: str, owner: str = OWNER) -> list[dict]:
+    """列表口径的行（不带快照）。"""
     response = gym.get(f"/api/gym/sessions/{session_id}/logs", headers={"X-Owner-Token": owner})
     assert response.status_code == 200, response.text
-    rows: list[dict] = response.json()
+    rows: list[dict] = response.json()["items"]
     return rows
+
+
+def _detail(gym: TestClient, session_id: str, row_id: int, owner: str = OWNER) -> dict:
+    """按 id 单取的一行（带这一步之后的快照）。"""
+    response = gym.get(
+        f"/api/gym/sessions/{session_id}/logs/{row_id}", headers={"X-Owner-Token": owner}
+    )
+    assert response.status_code == 200, response.text
+    detail: dict = response.json()
+    return detail
 
 
 def test_step_without_source_is_recorded_as_an_external_call(gym: TestClient):
@@ -185,7 +196,10 @@ def test_snapshot_is_the_world_right_after_the_step(gym: TestClient):
     body = _step(gym, session_id, {"forceX": 6.0, "forceZ": 0.0}).json()
 
     (row,) = _logs(gym, session_id)
-    snapshot = row["snapshot"]
+    # 列表不带快照：只说这一行有没有快照、走完这一步智能体在哪；快照本身按 id 单取
+    assert row["hasSnapshot"] is True
+    assert row["snapshot"] is None
+    snapshot = _detail(gym, session_id, row["id"])["snapshot"]
     assert snapshot["step"] == 1
     assert snapshot["maxSteps"] == 300
     assert {item["uuid"] for item in snapshot["objects"]} == {"a", "b"}
@@ -194,6 +208,7 @@ def test_snapshot_is_the_world_right_after_the_step(gym: TestClient):
     assert moved > 0
     assert snapshot["agent"]["position"]["x"] == round(moved, 4)
     assert snapshot["distance"] == round(body["observation"]["distance"], 4)
+    assert row["agentPosition"] == snapshot["agent"]["position"]
 
 
 def test_rejected_step_keeps_its_source_and_the_unchanged_world(gym: TestClient):
@@ -214,8 +229,9 @@ def test_rejected_step_keeps_its_source_and_the_unchanged_world(gym: TestClient)
     assert rejected["errorCode"] == "gym_force_out_of_range"
     assert rejected["source"] == "manual"
     assert rejected["sourceMeta"] == {"policyId": "preset"}
-    assert rejected["snapshot"] == before["snapshot"]
-    assert rejected["snapshot"]["step"] == 1
+    before_snapshot = _detail(gym, session_id, before["id"])["snapshot"]
+    assert _detail(gym, session_id, rejected["id"])["snapshot"] == before_snapshot
+    assert before_snapshot["step"] == 1
 
 
 def test_batch_actions_share_one_source_and_one_snapshot(gym: TestClient):
@@ -238,7 +254,36 @@ def test_batch_actions_share_one_source_and_one_snapshot(gym: TestClient):
     assert {row["stepIndex"] for row in rows} == {0}
     assert {row["source"] for row in rows} == {"rule"}
     assert {row["sourceMeta"]["policyId"] for row in rows} == {"proportional"}
-    assert rows[0]["snapshot"] == rows[1]["snapshot"]
+    snapshots = [_detail(gym, session_id, row["id"])["snapshot"] for row in rows]
+    assert snapshots[0] == snapshots[1]
+    # 每一行带的是它自己那个智能体走完这一步之后的位置，不是主智能体的
+    assert [row["agentPosition"] for row in rows] == [
+        snapshots[0]["agents"][0]["position"],
+        snapshots[0]["agents"][1]["position"],
+    ]
+    assert rows[0]["agentPosition"] != rows[1]["agentPosition"]
+
+
+def test_one_log_is_found_only_through_its_own_session_and_owner(gym: TestClient):
+    """按 id 单取：行号不在、会话对不上、不是自己的，一律 404，不泄露这一行存不存在。"""
+    session_id = _create(gym)
+    _step(gym, session_id, {"forceX": 6.0, "forceZ": 0.0})
+    (row,) = _logs(gym, session_id)
+
+    assert _detail(gym, session_id, row["id"])["id"] == row["id"]
+
+    def status_of(session: str, row_id: object, owner: str = OWNER) -> int:
+        response = gym.get(
+            f"/api/gym/sessions/{session}/logs/{row_id}", headers={"X-Owner-Token": owner}
+        )
+        return response.status_code
+
+    missing = gym.get(f"/api/gym/sessions/{session_id}/logs/{row['id'] + 1}")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "gym_log_not_found"
+    assert status_of("never-existed", row["id"]) == 404
+    assert status_of(session_id, row["id"], OTHER_OWNER) == 404
+    assert status_of(session_id, "not-a-number") == 422
 
 
 def test_rows_written_before_the_columns_existed_read_back_empty(gym: TestClient):
@@ -265,8 +310,42 @@ def test_rows_written_before_the_columns_existed_read_back_empty(gym: TestClient
     assert row["source"] is None
     assert row["sourceMeta"] is None
     assert row["snapshot"] is None
+    assert row["hasSnapshot"] is False
+    assert row["agentPosition"] is None
+    assert _detail(gym, "gone-session", row["id"])["snapshot"] is None
     # 归属照旧：别的 owner 一行都拿不到
     assert _logs(gym, "gone-session", OTHER_OWNER) == []
+
+
+def test_single_agent_rows_from_before_multi_agent_report_the_primary_agent(gym: TestClient):
+    """多智能体上线之前的行没有 agentUuid，快照里也只有主智能体：位置照样给得出。"""
+    position = {"x": 1.2345, "y": 0.5, "z": -0.75}
+    with SessionLocal() as db:
+        db.add(
+            GymStepLog(
+                owner_token=OWNER,
+                session_id="old-single",
+                agent_uuid=None,
+                round_index=0,
+                step_index=0,
+                force_x=1.0,
+                force_z=0.0,
+                force_limit=30.0,
+                applied=True,
+                distance=3.25,
+                latency_ms=1,
+                snapshot={
+                    "agent": {"uuid": "a", "position": position, "velocity": {}},
+                    "objects": [],
+                },
+            )
+        )
+        db.commit()
+
+    (row,) = _logs(gym, "old-single")
+    assert row["agentUuid"] is None
+    assert row["hasSnapshot"] is True
+    assert row["agentPosition"] == position
 
 
 def test_prompt_version_is_the_hash_of_the_prompt_text():

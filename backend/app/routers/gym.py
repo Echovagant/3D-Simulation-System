@@ -1,19 +1,20 @@
 """Gymnasium 会话式环境的 HTTP 接口。
 
-六个端点：
+七个端点：
 
 * ``POST   /api/gym/sessions``            建会话 → 201 + 初始观测
 * ``GET    /api/gym/sessions``            列出在场会话
 * ``POST   /api/gym/sessions/{id}/reset`` 重建世界 → 初始观测
 * ``POST   /api/gym/sessions/{id}/step``  推进一步 → 观测 + reward + terminated/truncated
 * ``GET    /api/gym/sessions/{id}/logs``  取这个会话的动作审计日志（会话销毁后仍可读）
+* ``GET    /api/gym/sessions/{id}/logs/{logId}`` 取一条审计行，带这一步之后的快照
 * ``DELETE /api/gym/sessions/{id}``       销毁会话 → 204
 
 场景不合法是 422 ``gym_invalid_request``；回合结束后继续 step 是
 409 ``gym_episode_done``；会话不存在是 404 ``gym_session_not_found``。
 会话是内存态——进程重启即清空，客户端要按这个现实写重连逻辑。
 
-六个端点都吃 ``X-Owner-Token`` 头（软身份）：缺失即 401
+七个端点都吃 ``X-Owner-Token`` 头（软身份）：缺失即 401
 ``owner_token_required``；会话按 owner 隔离，越权与不存在同样回 404。
 """
 
@@ -31,6 +32,7 @@ from app.schemas import (
     GymSessionCreateRequest,
     GymSessionSummary,
     GymStepLogItem,
+    GymStepLogPage,
     GymStepRequest,
     GymStepResponse,
 )
@@ -131,7 +133,7 @@ async def step_gym_session(
 
 @router.get(
     "/sessions/{sessionId}/logs",
-    response_model=list[GymStepLogItem],
+    response_model=GymStepLogPage,
     summary="取一个会话的动作审计日志（会话销毁后仍可读）",
 )
 def list_gym_logs(
@@ -139,14 +141,62 @@ def list_gym_logs(
     # 外部参数名 round（不遮蔽内置 round()，靠 alias 映射到 round_index）
     round_index: int | None = Query(default=None, ge=0, alias="round"),
     limit: int = Query(default=200, ge=1, le=1000),
+    # 只取这一行之后的，从早到晚（增量轮询用）；不给就取最新的 limit 行
+    after_id: int | None = Query(default=None, ge=1, alias="afterId"),
+    # 只取这一行之前的（往前翻页用）
+    before_id: int | None = Query(default=None, ge=1, alias="beforeId"),
     owner_token: str = Depends(require_owner_token),
     db: Session = Depends(get_session),
-) -> list[GymStepLogItem]:
+) -> GymStepLogPage:
     # 归属校验：会话还在时越权是 404；会话已销毁的（评测 run 跑完就销毁）
     # 凭审计行上的 owner 过滤，轨迹仍然读得到
     gym_service.ensure_logs_readable(session_id, owner_token)
-    rows = gym_audit.list_logs(db, owner_token, session_id, round_index=round_index, limit=limit)
-    return [GymStepLogItem.model_validate(row, from_attributes=True) for row in rows]
+    if after_id is not None and before_id is not None:
+        raise ApiError(
+            status_code=422,
+            code="gym_invalid_request",
+            message="afterId 与 beforeId 不能同时给：一次只往一头翻。",
+        )
+    page = gym_audit.list_logs(
+        db,
+        owner_token,
+        session_id,
+        round_index=round_index,
+        limit=limit,
+        after_id=after_id,
+        before_id=before_id,
+    )
+    # 列表不带快照：每行的快照 500 字节上下，三百步就是一大包，轮询时白传。
+    # 要回看某一步，界面按 id 单取带快照的那一行
+    return GymStepLogPage(
+        items=[gym_audit.log_item(row) for row in page.rows],
+        total=page.total,
+        has_older=page.has_older,
+        has_newer=page.has_newer,
+    )
+
+
+@router.get(
+    "/sessions/{sessionId}/logs/{logId}",
+    response_model=GymStepLogItem,
+    summary="取一条审计行，带这一步之后的快照",
+)
+def get_gym_log(
+    session_id: str = Path(alias="sessionId"),
+    log_id: int = Path(alias="logId", ge=1),
+    owner_token: str = Depends(require_owner_token),
+    db: Session = Depends(get_session),
+) -> GymStepLogItem:
+    gym_service.ensure_logs_readable(session_id, owner_token)
+    row = gym_audit.get_log(db, owner_token, session_id, log_id)
+    # 不是这个 owner 的这个会话的行，与不存在同样回 404
+    if row is None:
+        raise ApiError(
+            status_code=404,
+            code="gym_log_not_found",
+            message="这一条审计记录不存在",
+        )
+    return gym_audit.log_item(row, with_snapshot=True)
 
 
 @router.delete(

@@ -259,7 +259,7 @@ describe('BatchEvaluationDialog', () => {
     wrapper.unmount()
   })
 
-  it('结果行可以回看逐步轨迹：凭 sessionId 拉审计行，轨迹嵌在这一行下面', async () => {
+  it('结果行可以回看逐步轨迹：凭 sessionId 拉审计行，轨迹嵌在这一行下面；展开哪一步才取那一步的快照', async () => {
     const trailRow = (id: number, overrides: Record<string, unknown>) => ({
       id,
       ts: '2026-12-06T10:00:00',
@@ -278,25 +278,47 @@ describe('BatchEvaluationDialog', () => {
       terminated: false,
       truncated: false,
       latencyMs: 8,
+      // 列表口径：不带快照
+      agentPosition: { x: id * 0.5, y: 0.5, z: 0 },
+      hasSnapshot: true,
       ...overrides,
     })
+    const rows = [
+      trailRow(1, {}),
+      trailRow(2, {
+        applied: false,
+        forceX: 999,
+        errorCode: 'gym_force_out_of_range',
+        distance: null,
+        reward: null,
+      }),
+      trailRow(3, { distance: 0.4, terminated: true }),
+    ]
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname === '/api/gym/sessions') return jsonResponse([])
       if (url.pathname === '/api/gym/sessions/sess-run-1/logs') {
-        // 会话跑完已销毁，审计行还在：一次拉全（后端单次上限 1000 条）
+        // 会话跑完已销毁，审计行还在：先取最新的一页（后端单次上限 1000 行）
         expect(url.searchParams.get('limit')).toBe('1000')
-        return jsonResponse([
-          trailRow(1, {}),
-          trailRow(2, {
-            applied: false,
-            forceX: 999,
-            errorCode: 'gym_force_out_of_range',
-            distance: null,
-            reward: null,
-          }),
-          trailRow(3, { distance: 0.4, terminated: true }),
-        ])
+        return jsonResponse({ items: rows, total: 3, hasOlder: false, hasNewer: false })
+      }
+      // 单行接口：带这一步之后的快照
+      if (url.pathname === '/api/gym/sessions/sess-run-1/logs/1') {
+        return jsonResponse({
+          ...trailRow(1, {}),
+          snapshot: {
+            agent: {
+              uuid: 'agent-1',
+              position: { x: 0.5, y: 0.5, z: 0 },
+              velocity: { x: 1, y: 0, z: 0 },
+            },
+            objects: [],
+            target: { x: 5, z: 0 },
+            step: 1,
+            maxSteps: 300,
+            distance: 4,
+          },
+        })
       }
       return jsonResponse(
         { error: { code: 'http_error', message: `意外路径 ${url.pathname}`, detail: null } },
@@ -351,20 +373,114 @@ describe('BatchEvaluationDialog', () => {
     expect(steps[1]).toContain('被拒')
     expect(steps[2]).toContain('R0·S2')
     expect(steps[2]).toContain('终局')
+    // 三行都取齐了：不出「加载更早」
+    expect(trail.find('.wb-load-older').exists()).toBe(false)
 
-    // 评测结果里没有视口：选中一行时，这一步的详情内嵌在这一行下面
+    // 评测结果里没有视口：选中一行时，这一步的详情内嵌在这一行下面；
+    // 列表不带快照，展开哪一行才按行号取哪一步的
     expect(wrapper.find('.bev-trail-panel .wb-log-detail').exists()).toBe(false)
+    expect(fetchMock.mock.calls.some(([input]) => /\/logs\/\d+$/.test(String(input)))).toBe(false)
     await trail.findAll('.wb-log-row')[0].trigger('click')
+    await flushPromises()
     const inline = wrapper.find('.bev-trail-panel .wb-log-detail')
     expect(inline.exists()).toBe(true)
     expect(inline.text()).toContain('这一步之后')
+    expect(inline.text()).toContain('(0.5, 0.5, 0) m')
     expect(inline.text()).toContain('动作来源')
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/logs/1'))).toBe(true)
     expect(buttons[0].text()).toBe('收起轨迹')
 
     // 再点一次收起
     await buttons[0].trigger('click')
     await flushPromises()
     expect(wrapper.findComponent(WorkbenchTrail).exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('一次运行超过一页：先给最新的 1000 行，表格末尾出「加载更早」，点了接上来', async () => {
+    const rowOf = (id: number) => ({
+      id,
+      ts: '2026-12-06T10:00:00',
+      ownerToken: 'owner',
+      sessionId: 'sess-run-1',
+      agentUuid: 'agent-1',
+      roundIndex: 0,
+      stepIndex: id - 1,
+      forceX: 5,
+      forceZ: 0,
+      forceLimit: 30,
+      applied: true,
+      errorCode: null,
+      distance: 4,
+      reward: 0.1,
+      terminated: false,
+      truncated: false,
+      latencyMs: 8,
+      agentPosition: null,
+      hasSnapshot: false,
+    })
+    // 后端一共 8 行；第一页给了最新的 3 行（行号 6–8），更早的 5 行等「加载更早」
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/gym/sessions') return jsonResponse([])
+      if (url.searchParams.has('beforeId')) {
+        expect(url.searchParams.get('beforeId')).toBe('6')
+        return jsonResponse({
+          items: [1, 2, 3, 4, 5].map(rowOf),
+          total: 8,
+          hasOlder: false,
+          hasNewer: false,
+        })
+      }
+      return jsonResponse({
+        items: [6, 7, 8].map(rowOf),
+        total: 8,
+        hasOlder: true,
+        hasNewer: false,
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const pinia = createPinia()
+    const suite = seedSuite(pinia)
+    if (!suite) throw new Error('套件没建出来')
+    useGymEvaluationStore().finishRun({
+      suite,
+      policies: ['proportional'],
+      results: [
+        {
+          taskId: 'task-1',
+          taskName: '任务 1',
+          policyId: 'proportional',
+          success: true,
+          steps: 8,
+          totalReward: 1,
+          sessionId: 'sess-run-1',
+          wallClockMs: 100,
+          finalDistance: 0.4,
+          error: null,
+        },
+      ],
+      wallClockMs: 100,
+    })
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+    await wrapper.find('.bev-trail-cell button').trigger('click')
+    await flushPromises()
+
+    const trail = wrapper.findComponent(WorkbenchTrail)
+    expect(trail.findAll('.wb-log-row')).toHaveLength(3)
+    expect(trail.find('[data-testid="wb-trail-note"]').text()).toBe(
+      '共 8 条，先显示最近的 3 条；曲线从 R0·S5 画起',
+    )
+
+    await trail.find('.wb-load-older').trigger('click')
+    await flushPromises()
+
+    expect(trail.findAll('.wb-log-row')).toHaveLength(8)
+    expect(trail.find('.wb-load-older').exists()).toBe(false)
+    expect(trail.find('[data-testid="wb-trail-note"]').exists()).toBe(false)
 
     wrapper.unmount()
   })

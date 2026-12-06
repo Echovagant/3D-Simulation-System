@@ -3,6 +3,7 @@ import { ApiError } from './client'
 import {
   createGymSession,
   deleteGymSession,
+  getGymLog,
   listGymLogs,
   listGymSessions,
   resetGymSession,
@@ -158,18 +159,41 @@ describe('gymWorkbench 客户端', () => {
     expect(methodOf(init)).toBe('POST')
   })
 
-  it('listGymLogs：GET …/logs，round/limit 进查询串', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse([]))
+  it('listGymLogs：GET …/logs 回的是一页；round/limit/afterId/beforeId 进查询串，缺省不带', async () => {
+    const page = { items: [{ id: 7 }], total: 300, hasOlder: true, hasNewer: false }
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(page))
     vi.stubGlobal('fetch', fetchMock)
 
-    await listGymLogs('owner-1', 's1', { round: 2, limit: 50 })
+    const result = await listGymLogs('owner-1', 's1', { round: 2, afterId: 6, limit: 50 })
 
-    const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/gym/sessions/s1/logs?round=2&limit=50')
+    // 原样交出一页：行、总数、两头还有没有，不在这里拆包或改形状
+    expect(result).toEqual(page)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/gym/sessions/s1/logs?round=2&limit=50&afterId=6')
+    expect(methodOf(init)).toBe('GET')
+    expect(headerOf(init, 'X-Owner-Token')).toBe('owner-1')
+
+    await listGymLogs('owner-1', 's1', { beforeId: 101 })
+    const [older] = fetchMock.mock.calls[1] as [string, RequestInit]
+    expect(older).toBe('/api/gym/sessions/s1/logs?beforeId=101')
 
     await listGymLogs('owner-1', 's1')
-    const [urlNoQuery] = fetchMock.mock.calls[1] as [string, RequestInit]
+    const [urlNoQuery] = fetchMock.mock.calls[2] as [string, RequestInit]
     expect(urlNoQuery).toBe('/api/gym/sessions/s1/logs')
+  })
+
+  it('getGymLog：GET …/logs/{行号}，带 X-Owner-Token，带快照的那一行原样交出', async () => {
+    const detail = { id: 12, sessionId: 's1', hasSnapshot: true, snapshot: { step: 12 } }
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(detail))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await getGymLog('owner-1', 's1', 12)
+
+    expect(result).toEqual(detail)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/gym/sessions/s1/logs/12')
+    expect(methodOf(init)).toBe('GET')
+    expect(headerOf(init, 'X-Owner-Token')).toBe('owner-1')
   })
 
   it('deleteGymSession：DELETE …/{id}，204 无响应体返回 undefined', async () => {

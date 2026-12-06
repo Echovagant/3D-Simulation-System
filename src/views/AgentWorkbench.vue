@@ -61,8 +61,10 @@
             v-if="store.viewedStep"
             class="center-step-detail"
             :row="store.viewedStep"
+            :snapshot-state="store.viewedSnapshot"
             closable
             @close="deselectStep"
+            @retry-snapshot="retrySnapshot"
           />
         </div>
         <div class="center-execute">
@@ -124,6 +126,12 @@ const store = useGymWorkbenchStore()
 /** 收起步详情：取消选中那一行，视口回到跟随最新 */
 const deselectStep = (): void => {
   store.viewStep(null)
+}
+
+/** 这一步的快照没取到，用户点了重试：对着正在看的那一行再取一次 */
+const retrySnapshot = (): void => {
+  const row = store.viewedStep
+  if (row && store.currentSessionId) void store.retryStepSnapshot(store.currentSessionId, row)
 }
 
 /** 批量评测弹窗开关（弹窗内部自己管理套件/结果状态） */
