@@ -36,6 +36,11 @@ vi.mock('vue-router', () => ({
   useRoute: () => routeMock,
 }))
 
+// 初始化会在段与段之间等浏览器画完一帧；这里的 rAF 由用例手动推进，所以直接放行
+vi.mock('@/utils/afterNextPaint', () => ({
+  afterNextPaint: () => Promise.resolve(),
+}))
+
 vi.mock('three', async (importOriginal) => {
   const actual = await importOriginal<typeof import('three')>()
 

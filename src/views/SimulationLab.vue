@@ -519,6 +519,7 @@ import { labFraming } from '@/config/sceneFraming'
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
 import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
+import { afterNextPaint } from '@/utils/afterNextPaint'
 import { WEDGE_VERTICES, createWedgeGeometry } from '@/utils/primitiveFactory'
 import {
   applySceneEnvironmentToThree,
@@ -2185,6 +2186,16 @@ const finishInit = () => {
 
 /** 初始化步骤：3D 视图 → 物理引擎 → 接收交接场景 → 启动渲染 */
 const runInitSteps = async () => {
+  // 每一段都是同步重活，段与段之间让浏览器画完一帧。
+  // 不让的话，从挂载到首帧主线程一次都不空，加载遮罩要到全部就绪才第一次上屏——
+  // 分阶段文案一帧也显示不出来，用户看到的只是上一页冻住。
+  //
+  // 这是有意的取舍：首次进入时 GPU 要先给这一帧做光栅化，3D 初始化排在它后面，
+  // 就绪会晚一些（实测约两百毫秒）；换来加载态可见、最长任务减半。
+  // 同一会话里再次进入没有这个代价。
+  await afterNextPaint()
+  if (initTimedOut || labDisposed) return
+
   if (!scene || !renderer) {
     setInitStage('创建 3D 视图…')
     try {
@@ -2205,6 +2216,8 @@ const runInitSteps = async () => {
   }
 
   setInitStage('加载物理引擎…')
+  await afterNextPaint()
+  if (initTimedOut || labDisposed) return
   await initializePhysicsWorld()
   if (initTimedOut || labDisposed) return
 
