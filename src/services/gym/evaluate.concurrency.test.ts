@@ -335,4 +335,54 @@ describe('evaluateTaskSuite —— LLM 策略', () => {
       })
     }
   })
+
+  it('走托管通道的步带着调用记录行号：问模型的步带（成败不论），沿用的步不带；来源写实际答上那家', async () => {
+    vi.mocked(createGymSession).mockResolvedValue(makeCreated('sess-1'))
+    vi.mocked(stepGymSession).mockResolvedValue(makeStep())
+    // 第 0 步成功；第 2 步厂商两次都没答上；第 4 步故障转移后由另一家答上
+    const answers = [
+      {
+        ok: true as const,
+        content: '{"forceX": 5, "forceZ": 0}',
+        providerId: 'minimax',
+        model: 'stub-model',
+        auditIds: [12],
+      },
+      { ok: false as const, content: '', error: '厂商服务出错', auditIds: [13, 14] },
+      {
+        ok: true as const,
+        content: '{"forceX": 5, "forceZ": 0}',
+        providerId: 'deepseek',
+        model: 'deepseek-flash',
+        auditIds: [15],
+      },
+    ]
+    let asked = 0
+    const invoke = vi.fn(async () => answers[asked++])
+
+    await evaluateTaskSuite({
+      suite: makeSuite([makeTask({ id: 't1', maxSteps: 6 })]),
+      policies: ['llm'],
+      ownerToken: 'owner-1',
+      llm: { decisionInterval: 2, invoke, provider: 'minimax', model: 'stub-model' },
+    })
+
+    const sources = vi.mocked(stepGymSession).mock.calls.map((call) => call[3])
+    expect(sources).toHaveLength(6)
+    expect(sources[0]).toMatchObject({ usedLlm: true, callAuditIds: [12] })
+    expect(sources[1]).not.toHaveProperty('callAuditIds')
+    // 失败的那一步：沿用模型上一次的力，带着失败那两次尝试的行号
+    expect(sources[2]).toMatchObject({ fallback: true, providerId: 'minimax', callAuditIds: [13, 14] })
+    expect(sources[3]).toMatchObject({ reused: true, providerId: 'minimax' })
+    expect(sources[3]).not.toHaveProperty('callAuditIds')
+    // 请求里点名的还是 minimax，实际答上的是 deepseek：来源以答的那家为准
+    expect(sources[4]).toMatchObject({
+      usedLlm: true,
+      providerId: 'deepseek',
+      model: 'deepseek-flash',
+      callAuditIds: [15],
+    })
+    expect(sources[5]).toMatchObject({ reused: true, providerId: 'deepseek' })
+    expect(sources[5]).not.toHaveProperty('callAuditIds')
+  })
 })

@@ -81,6 +81,8 @@ export interface GymProposalRecord {
   usage?: { promptTokens?: number; completionTokens?: number }
   /** 这次用的提示词版本（正文的内容哈希） */
   promptVersion?: string
+  /** 走托管通道时，这次提议对应的调用记录行号 */
+  auditIds?: number[]
 }
 
 /** 多智能体协同的一轮：每个智能体的动作 + 共享资料引用 + 是否已执行 */
@@ -105,7 +107,7 @@ export interface GymProposalContext {
   references: GymKnowledgeReference[]
   /** 由 buildGymDecisionMessages 生成，顺序固定为 system → user */
   messages: Array<{ role: 'system' | 'user'; content: string }>
-  /** 当前服务商 / 模型（实际出网时用的那一家） */
+  /** 当前服务商的 id（写进审计行的 providerId 就是它，显示名由界面另取） */
   provider: string
   model: string
   /** 本次生效的力上限（牛），安全线取它的 80% */
@@ -506,7 +508,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         snapshot,
         references,
         messages: buildGymDecisionMessages(snapshot, references),
-        provider: llmStore.provider.name,
+        provider: llmStore.providerId,
         model: llmStore.model,
         forceLimit: snapshot.forceLimit,
       },
@@ -555,6 +557,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         executed: false,
         ...(proposal.usage ? { usage: proposal.usage } : {}),
         ...(proposal.promptVersion ? { promptVersion: proposal.promptVersion } : {}),
+        ...(proposal.auditIds ? { auditIds: proposal.auditIds } : {}),
       }
       const ok = await stepCurrent(proposal.action.forceX, proposal.action.forceZ, 'llm')
       if (lastProposal.value) {
@@ -623,7 +626,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         })
         const proposal = await proposeForceAction(snapshot, {
           invoke: llmStore.invoke,
-          provider: llmStore.provider.name,
+          provider: llmStore.providerId,
           model: llmStore.model,
           baseUrl: llmStore.baseUrl,
           references,
@@ -644,6 +647,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
             references,
             usage: proposal.usage,
             promptVersion: proposal.promptVersion,
+            auditIds: proposal.auditIds,
           }),
         })
       }
@@ -655,14 +659,19 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
       }
       stepping.value = true
       try {
-        // 一批动作共用一个来源：都是同一家模型在同一轮出的主意（逐个智能体的原话留在面板的留档里）
+        // 一批动作共用一个来源：都是同一家模型在同一轮出的主意（逐个智能体的原话留在面板的留档里）；
+        // 每个智能体各问了一次模型，这一步对应的是它们全部的调用记录
         const lead = proposals[0]?.provenance
+        const callAuditIds = [
+          ...new Set(proposals.flatMap((item) => item.provenance.callAuditIds ?? [])),
+        ]
         const teamSource: GymStepSource = {
           kind: 'llm',
           ...(lead?.model ? { model: lead.model } : {}),
           ...(lead?.providerId ? { providerId: lead.providerId } : {}),
           ...(lead?.promptVersion ? { promptVersion: lead.promptVersion } : {}),
           clamped: proposals.some((item) => item.provenance.clamped),
+          ...(callAuditIds.length > 0 ? { callAuditIds } : {}),
         }
         const result = await stepGymSessionBatch(
           llmStore.ownerToken,

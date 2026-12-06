@@ -292,6 +292,87 @@ describe('proposeForceAction（mock invoke）', () => {
     expect(result).not.toHaveProperty('latencyMs')
   })
 
+  it('走托管通道：来源写实际答上那家，请求里点名的那个让位；端点地址不再带着', async () => {
+    // 请求点名 minimax，后端故障转移后是 deepseek 答的
+    const invoke = vi.fn(async (..._args: unknown[]) => ({
+      ok: true as const,
+      content: '{"forceX": 2, "forceZ": 0}',
+      providerId: 'deepseek',
+      model: 'deepseek-flash',
+      auditIds: [12, 13],
+    }))
+    const result = await proposeForceAction(snapshot, {
+      invoke,
+      provider: 'minimax',
+      model: 'MiniMax-M3.1-Flash',
+      baseUrl: 'https://api.minimax.io/v1',
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.source).toEqual({ provider: 'deepseek', model: 'deepseek-flash' })
+    expect(result.auditIds).toEqual([12, 13])
+  })
+
+  it('自带 Key 直连：出网口没报实际应答方，来源照请求里写的留档，也没有调用记录', async () => {
+    const result = await proposeForceAction(snapshot, {
+      invoke: invokeOk('{"forceX": 5, "forceZ": 0}'),
+      provider: '测试商',
+      model: 'test-model',
+      baseUrl: 'https://example.test/v1',
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.source).toEqual({
+      provider: '测试商',
+      model: 'test-model',
+      baseUrl: 'https://example.test/v1',
+    })
+    expect(result).not.toHaveProperty('auditIds')
+  })
+
+  it('问过模型就带调用记录行号：失败、空正文、答了但读不懂都带；没出网的失败不带', async () => {
+    const failed = await proposeForceAction(snapshot, {
+      invoke: vi.fn(async () => ({
+        ok: false as const,
+        content: '',
+        error: '厂商服务出错',
+        auditIds: [12, 13],
+      })),
+    })
+    expect(failed.ok).toBe(false)
+    expect(failed.auditIds).toEqual([12, 13])
+
+    const empty = await proposeForceAction(snapshot, {
+      invoke: vi.fn(async () => ({ ok: true as const, content: '', auditIds: [12] })),
+    })
+    expect(empty.ok).toBe(false)
+    expect(empty.auditIds).toEqual([12])
+
+    const unparsable = await proposeForceAction(snapshot, {
+      invoke: vi.fn(async () => ({
+        ok: true as const,
+        content: '我觉得应该往左推一点',
+        auditIds: [12],
+      })),
+    })
+    expect(unparsable.ok).toBe(false)
+    expect(unparsable.auditIds).toEqual([12])
+
+    // 冷却、配额这类拦截，以及出网口自己抛异常：根本没打到厂商，没有记录可对
+    const blocked = await proposeForceAction(snapshot, {
+      invoke: vi.fn(async () => ({ ok: false as const, content: '', error: '冷却中' })),
+    })
+    expect(blocked).not.toHaveProperty('auditIds')
+    const thrown = await proposeForceAction(snapshot, {
+      invoke: vi.fn(async () => {
+        throw new Error('网络断了')
+      }),
+    })
+    expect(thrown).not.toHaveProperty('auditIds')
+  })
+
   it('invoke 本身抛异常也不炸穿：兜成一句可读的失败', async () => {
     const invoke = vi.fn(async () => {
       throw new Error('网络断了')

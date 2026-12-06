@@ -213,6 +213,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { findProvider } from '@/config/llmProviders'
 import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
 import ContextPreviewDialog from './ContextPreviewDialog.vue'
 
@@ -371,11 +372,12 @@ const originalJson = computed(() =>
   store.lastProposal?.original ? JSON.stringify(store.lastProposal.original) : '',
 )
 
-/** 提议来源的一行话：LLM · 服务商 / 模型；缺了就只写 LLM */
+/** 提议来源的一行话：LLM · 服务商 / 模型；缺了就只写 LLM。服务商留档记的是 id，这里显示它的名字 */
 const proposalSourceLabel = computed(() => {
   const proposal = store.lastProposal
   if (!proposal) return ''
-  const provider = proposal.source.provider?.trim()
+  const id = proposal.source.provider?.trim()
+  const provider = id ? (findProvider(id)?.name ?? id) : ''
   const model = proposal.source.model?.trim()
   if (provider && model) return `LLM · ${provider} / ${model}`
   if (model) return `LLM · ${model}`

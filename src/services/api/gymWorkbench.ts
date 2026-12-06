@@ -83,6 +83,11 @@ export interface GymStepSource {
   jobId?: string
   /** 这次决策注入的资料条目 id */
   references?: number[]
+  /**
+   * 托管调用记录的行号，按尝试的先后（故障转移里失败的尝试也在内）。
+   * 走托管通道时由 /api/llm/complete 回传，原样带上；自带 Key 直连时没有。
+   */
+  callAuditIds?: number[]
 }
 
 /** 多智能体会话里的一个受控物体：uuid + 它自己的目标点 */

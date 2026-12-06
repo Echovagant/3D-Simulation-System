@@ -83,7 +83,7 @@ describe('WorkbenchStepDetail', () => {
     expect(text).toContain('12 ms')
     expect(text).toContain('动作来源')
     expect(text).toContain('LLM')
-    expect(text).toContain('minimax / stub-model')
+    expect(text).toContain('MiniMax / stub-model')
     expect(text).toContain('force-decision@789cd30f21f2')
     expect(text).toContain('原来想给 (40, 0) N')
     expect(text).toContain('输入 31 · 输出 7 token')

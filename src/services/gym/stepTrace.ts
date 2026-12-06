@@ -5,6 +5,8 @@
  * 旧行（补留档之前写的）没有来源也没有快照：一律如实说「未记录」，
  * 不拿最新观测或猜测去填。
  */
+import { findProvider } from '@/config/llmProviders'
+import type { LlmCallRecord } from '@/services/api/llm'
 import type {
   GymObservation,
   GymStepLogItem,
@@ -22,6 +24,8 @@ export interface ProposalProvenance {
   references: Array<{ id: number; title: string }>
   usage?: { promptTokens?: number; completionTokens?: number }
   promptVersion?: string
+  /** 走托管通道时，这次请求对应的调用记录行号（成败不论） */
+  auditIds?: number[]
 }
 
 /** 轨迹线上的一个点（地面上方一点，避免和地面网格叠在一起） */
@@ -53,6 +57,17 @@ const round1 = (value: number): string => fixed(value, 1)
 
 const compactId = (value: string): string => (value.length > 10 ? `${value.slice(0, 8)}…` : value)
 
+/** 厂商写界面上的叫法；清单里认不出的代号原样显示 */
+const providerName = (id: string): string => findProvider(id)?.name ?? id
+
+/** 「哪家 / 哪个模型」；没有厂商代号时只写模型 */
+const whoAnswered = (providerId: string | undefined, model: string): string =>
+  providerId ? `${providerName(providerId)} / ${model}` : model
+
+/** 这一步对应的托管调用记录行号；人工、规则、自带 Key 直连、旧行都是空数组 */
+export const callRecordIds = (row: Pick<GymStepLogItem, 'sourceMeta'>): number[] =>
+  row.sourceMeta?.callAuditIds ?? []
+
 /** 步详情里「来源」一栏的几行说明；没有的行不出 */
 export const sourceDetailLines = (
   row: Pick<GymStepLogItem, 'source' | 'sourceMeta'>,
@@ -61,7 +76,7 @@ export const sourceDetailLines = (
   if (!meta) return []
   const lines: Array<{ label: string; value: string }> = []
   if (meta.model) {
-    lines.push({ label: '模型', value: meta.providerId ? `${meta.providerId} / ${meta.model}` : meta.model })
+    lines.push({ label: '模型', value: whoAnswered(meta.providerId, meta.model) })
   }
   if (meta.promptVersion) lines.push({ label: '提示词', value: meta.promptVersion })
   if (meta.fallback) lines.push({ label: '这一步', value: '没听模型的：按规则算的力' })
@@ -76,6 +91,13 @@ export const sourceDetailLines = (
     lines.push({
       label: '用量',
       value: `输入 ${meta.promptTokens ?? 0} · 输出 ${meta.completionTokens ?? 0} token`,
+    })
+  }
+  const callAuditIds = callRecordIds(row)
+  if (callAuditIds.length > 0) {
+    lines.push({
+      label: '调用记录',
+      value: `共 ${callAuditIds.length} 次（${callAuditIds.map((id) => `#${id}`).join('、')}）`,
     })
   }
   if (meta.policyId || meta.jobId) {
@@ -144,6 +166,41 @@ const ERROR_EXPLANATIONS: Record<string, string> = {
 export const explainErrorCode = (code: string | null): string =>
   code ? (ERROR_EXPLANATIONS[code] ?? '后端拒绝了这一步。') : ''
 
+/** 托管调用失败的分类是后端的，这里翻成白话 */
+const CALL_ERROR_EXPLANATIONS: Record<string, string> = {
+  upstream_unreachable: '连不上厂商（网络不通或超时）',
+  upstream_rate_limited: '厂商限流了',
+  upstream_server_error: '厂商服务出错',
+  upstream_client_error: '厂商拒绝了请求（多半是密钥或参数的问题）',
+  upstream_invalid_response: '厂商返回的内容读不懂',
+}
+
+export const explainCallError = (code: string | undefined): string =>
+  code ? (CALL_ERROR_EXPLANATIONS[code] ?? `厂商调用失败（${code}）`) : '厂商调用失败'
+
+/**
+ * 一条调用记录在步详情里怎么写：每次尝试两行——
+ * 第一行是行号、成败与耗时，第二行是哪家的哪个模型答的与用量。窄栏里也放得下。
+ */
+export const callRecordLines = (record: LlmCallRecord): Array<{ label: string; value: string }> => {
+  const who = whoAnswered(record.providerId, record.model)
+  // 用量只认真数字：失败的尝试后端给的是 null，不能写成「输入 0」
+  const promptTokens = typeof record.promptTokens === 'number' ? record.promptTokens : undefined
+  const completionTokens =
+    typeof record.completionTokens === 'number' ? record.completionTokens : undefined
+  const used = promptTokens !== undefined || completionTokens !== undefined
+  return [
+    {
+      label: `#${record.id}`,
+      value: `${record.ok ? '成功' : `失败：${explainCallError(record.errorCode)}`} · ${record.latencyMs} ms`,
+    },
+    {
+      label: '',
+      value: `${who}${used ? ` · 输入 ${promptTokens ?? 0} · 输出 ${completionTokens ?? 0} token` : ''}`,
+    },
+  ]
+}
+
 /** 一次 LLM 提议送进执行面时写进审计行的来源 */
 export const provenanceOfProposal = (proposal: ProposalProvenance): GymStepSource => {
   const promptTokens = proposal.usage?.promptTokens
@@ -162,6 +219,9 @@ export const provenanceOfProposal = (proposal: ProposalProvenance): GymStepSourc
     raw: proposal.raw,
     ...(proposal.references.length > 0
       ? { references: proposal.references.map((item) => item.id) }
+      : {}),
+    ...(proposal.auditIds && proposal.auditIds.length > 0
+      ? { callAuditIds: proposal.auditIds }
       : {}),
   }
 }

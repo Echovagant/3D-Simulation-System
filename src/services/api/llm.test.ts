@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { API_BASE, ApiError, isApiUnavailable } from './client'
 import {
+  auditIdsOfError,
   completeLlm,
   deleteLlmKey,
   getLlmQuota,
+  listLlmCalls,
   listLlmKeys,
   saveLlmKey,
 } from './llm'
@@ -179,6 +181,116 @@ describe('LLM 托管接口', () => {
     await completeLlm(TOKEN, { messages: [{ role: 'user', content: '往前走' }] })
 
     expect(captured.body).toEqual({ messages: [{ role: 'user', content: '往前走' }] })
+  })
+
+  it('完成调用带回调用记录行号（故障转移里失败的尝试也在内）；不合形状的行号不往外传', async () => {
+    const { mock } = capture(
+      jsonResponse({
+        content: '好的',
+        providerId: 'deepseek',
+        model: 'deepseek-flash',
+        auditIds: [12, 13],
+      }),
+    )
+    vi.stubGlobal('fetch', mock)
+
+    const result = await completeLlm(TOKEN, { messages: [{ role: 'user', content: '往前走' }] })
+
+    expect(result.auditIds).toEqual([12, 13])
+
+    vi.stubGlobal(
+      'fetch',
+      async () =>
+        jsonResponse({
+          content: '好的',
+          providerId: 'deepseek',
+          model: 'deepseek-flash',
+          auditIds: [0, -1, 2.5, '7', null, 14],
+        }),
+    )
+    const cleaned = await completeLlm(TOKEN, { messages: [{ role: 'user', content: '往前走' }] })
+    expect(cleaned.auditIds).toEqual([14])
+
+    // 后端没给行号：结果里就没有这个字段，不留一个空数组让人误判
+    vi.stubGlobal(
+      'fetch',
+      async () => jsonResponse({ content: '好的', providerId: 'deepseek', model: 'deepseek-flash' }),
+    )
+    const none = await completeLlm(TOKEN, { messages: [{ role: 'user', content: '往前走' }] })
+    expect(none).not.toHaveProperty('auditIds')
+  })
+
+  it('按行号取调用记录：GET /api/llm/calls?ids=…，带软身份头，一次最多 50 条', async () => {
+    const records = [
+      {
+        id: 13,
+        ts: '2026-12-06T10:00:00',
+        providerId: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        ok: false,
+        latencyMs: 1204,
+        errorCode: 'upstream_server_error',
+      },
+      {
+        id: 12,
+        ts: '2026-12-06T10:00:00',
+        providerId: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        ok: true,
+        latencyMs: 320,
+        promptTokens: 812,
+        completionTokens: 40,
+      },
+      // 失败的尝试没有用量：后端给的是 null
+      {
+        id: 14,
+        ts: '2026-12-06T10:00:00',
+        providerId: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        ok: false,
+        latencyMs: 5099,
+        promptTokens: null,
+        completionTokens: null,
+        errorCode: 'upstream_unreachable',
+      },
+    ]
+    const { captured, mock } = capture(jsonResponse(records))
+    vi.stubGlobal('fetch', mock)
+
+    const rows = await listLlmCalls(TOKEN, [14, 13, 12])
+
+    expect(captured.url).toBe(`${API_BASE}/api/llm/calls?ids=14%2C13%2C12`)
+    expect(captured.method).toBe('GET')
+    expect(captured.headers.get('X-Owner-Token')).toBe(TOKEN)
+    // 按后端给的先后原样回，不重排
+    expect(rows.map((item) => item.id)).toEqual([13, 12, 14])
+    expect(rows[0]).not.toHaveProperty('apiKey')
+    // null 不往外传：没有用量就是没有这一项，免得界面写成「输入 0」
+    expect(rows[2]).not.toHaveProperty('promptTokens')
+    expect(rows[2]).not.toHaveProperty('completionTokens')
+    expect(rows[1]).toMatchObject({ promptTokens: 812, completionTokens: 40 })
+
+    const fifty = Array.from({ length: 50 }, (_, index) => index + 1)
+    await listLlmCalls(TOKEN, Array.from({ length: 80 }, (_, index) => index + 1))
+    expect(captured.url).toBe(`${API_BASE}/api/llm/calls?ids=${encodeURIComponent(fifty.join(','))}`)
+  })
+
+  it('托管调用失败时从错误详情里取行号；没打到厂商的失败没有行号', () => {
+    const upstreamFailed = new ApiError('厂商服务出错', {
+      code: 'llm_upstream_failed',
+      status: 502,
+      detail: { auditIds: [12, 13], code: 'upstream_server_error' },
+    })
+    expect(auditIdsOfError(upstreamFailed)).toEqual([12, 13])
+
+    const quotaExceeded = new ApiError('今日调用次数已用完', {
+      code: 'llm_quota_exceeded',
+      status: 429,
+      detail: { limit: 100, used: 100 },
+    })
+    expect(auditIdsOfError(quotaExceeded)).toEqual([])
+    expect(auditIdsOfError(new TypeError('Failed to fetch'))).toEqual([])
+    expect(auditIdsOfError(null)).toEqual([])
   })
 
   it('读配额：GET /api/llm/quota', async () => {

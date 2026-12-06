@@ -321,7 +321,8 @@ const runSingle = async (
         policyState = decision.state
         action = decision.action
         // 与后端评测 worker 同一口径：问模型的那一步才带收窄、用量与原话；
-        // 被规则顶上的那一步没有模型可写，不拿请求里点名的模型充数
+        // 被规则顶上的那一步没有模型可写，不拿请求里点名的模型充数。
+        // 只要问过模型（成败不论），就带着这次请求对应的托管调用记录行号
         const asked = decision.usedLlm
         stepSource = {
           kind: 'llm',
@@ -332,6 +333,7 @@ const runSingle = async (
           reused: !asked && !decision.fallback,
           ...(decision.provider ? { providerId: decision.provider } : {}),
           ...(decision.model ? { model: decision.model } : {}),
+          ...(decision.auditIds ? { callAuditIds: decision.auditIds } : {}),
           ...(asked
             ? {
                 clamped: decision.clamped ?? false,

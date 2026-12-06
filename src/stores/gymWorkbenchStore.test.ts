@@ -658,6 +658,52 @@ describe('gymWorkbenchStore', () => {
       expect(store.lastProposal?.promptVersion).toBe(body.source.promptVersion)
     })
 
+    it('走托管通道的提议：step 的来源带调用记录行号，厂商写实际答上那家', async () => {
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      await store.createSession({ scene: { objects: [{}] } })
+      // 请求里点名的是设置里那家，后端故障转移后由另一家答的
+      vi.spyOn(useLlmStore(), 'invoke').mockResolvedValue({
+        ok: true,
+        content: '{"forceX": 5, "forceZ": 0}',
+        error: '',
+        providerId: 'deepseek',
+        model: 'deepseek-flash',
+        auditIds: [12, 13],
+      })
+
+      await store.autoDecide()
+
+      const stepCall = fetchMock.mock.calls.find(
+        ([input, init]) => String(input).includes('/step') && init?.method === 'POST',
+      )
+      const body = JSON.parse(String(stepCall?.[1]?.body)) as { source: Record<string, unknown> }
+      expect(body.source).toMatchObject({
+        kind: 'llm',
+        providerId: 'deepseek',
+        model: 'deepseek-flash',
+        callAuditIds: [12, 13],
+      })
+      expect(store.lastProposal?.auditIds).toEqual([12, 13])
+    })
+
+    it('自带 Key 直连的提议：出网口没报行号，来源里就没有调用记录这一项', async () => {
+      const fetchMock = installFetch()
+      const store = useGymWorkbenchStore()
+      await store.createSession({ scene: { objects: [{}] } })
+      stubInvokeOk('{"forceX": 5, "forceZ": 0}')
+
+      await store.autoDecide()
+
+      const stepCall = fetchMock.mock.calls.find(
+        ([input, init]) => String(input).includes('/step') && init?.method === 'POST',
+      )
+      const body = JSON.parse(String(stepCall?.[1]?.body)) as { source: Record<string, unknown> }
+      expect(body.source.kind).toBe('llm')
+      expect(body.source).not.toHaveProperty('callAuditIds')
+      expect(store.lastProposal).not.toHaveProperty('auditIds')
+    })
+
     it('畸形输出：decisionError 如实报，不发 step、不静默降级', async () => {
       const fetchMock = installFetch()
       const store = useGymWorkbenchStore()
@@ -734,8 +780,18 @@ describe('gymWorkbenchStore', () => {
       })
       const invoke = vi
         .spyOn(useLlmStore(), 'invoke')
-        .mockResolvedValueOnce({ ok: true, content: '{"forceX": 5, "forceZ": 0}', error: '' })
-        .mockResolvedValueOnce({ ok: true, content: '{"forceX": -4, "forceZ": 0}', error: '' })
+        .mockResolvedValueOnce({
+          ok: true,
+          content: '{"forceX": 5, "forceZ": 0}',
+          error: '',
+          auditIds: [12],
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          content: '{"forceX": -4, "forceZ": 0}',
+          error: '',
+          auditIds: [13],
+        })
 
       const ok = await store.autoDecideTeam()
 
@@ -768,8 +824,8 @@ describe('gymWorkbenchStore', () => {
         { agentUuid: 'agent-1', forceX: 5, forceZ: 0 },
         { agentUuid: 'agent-2', forceX: -4, forceZ: 0 },
       ])
-      // 一批动作共用一个来源
-      expect(body.source).toMatchObject({ kind: 'llm', clamped: false })
+      // 一批动作共用一个来源：两个智能体各自的调用记录行号都收在里面，不重复
+      expect(body.source).toMatchObject({ kind: 'llm', clamped: false, callAuditIds: [12, 13] })
     })
 
     it('协同里任一提议失败：整队不动，错误指明是哪个智能体', async () => {
@@ -860,7 +916,9 @@ describe('gymWorkbenchStore', () => {
       expect(context.snapshot.distance).toBe(3)
       expect(context.snapshot.forceLimit).toBe(30)
       expect(context.forceLimit).toBe(30)
-      expect(context.provider).toBe(llmStore.provider.name)
+      // 留档里写的是厂商代号：来源里要能按代号对上是哪家
+      expect(context.provider).toBe(llmStore.providerId)
+      expect(context.provider).toBe('minimax')
       expect(context.model).toBe(llmStore.model)
       expect(context.references).toEqual([
         { id: 9, title: '力控经验', content: '接近目标时减小力度，避免冲过头。' },

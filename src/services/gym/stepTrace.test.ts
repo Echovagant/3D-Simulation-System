@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { GymObservation, GymStepLogItem } from '@/services/api/gymWorkbench'
 import {
+  callRecordIds,
+  callRecordLines,
+  explainCallError,
   explainErrorCode,
   observationLines,
   observationOfStep,
@@ -111,7 +114,8 @@ describe('sourceDetailLines', () => {
       }),
     )
     expect(lines).toEqual([
-      { label: '模型', value: 'minimax / stub-model' },
+      // 厂商写界面上的叫法，不写内部代号
+      { label: '模型', value: 'MiniMax / stub-model' },
       { label: '提示词', value: 'force-decision@789cd30f21f2' },
       { label: '收窄', value: '超出安全线，已等比缩回，原来想给 (40, 0) N' },
       { label: '用量', value: '输入 31 · 输出 7 token' },
@@ -138,6 +142,116 @@ describe('sourceDetailLines', () => {
   it('人工输入与旧行没有明细', () => {
     expect(sourceDetailLines(row(1))).toEqual([])
     expect(sourceDetailLines(row(1, { source: null }))).toEqual([])
+  })
+
+  it('走托管通道的：用量后面写一共几次调用、各是第几行', () => {
+    expect(
+      sourceDetailLines(
+        row(1, {
+          source: 'llm',
+          sourceMeta: {
+            model: 'stub-model',
+            promptTokens: 31,
+            completionTokens: 7,
+            callAuditIds: [12, 13],
+          },
+        }),
+      ).slice(-2),
+    ).toEqual([
+      { label: '用量', value: '输入 31 · 输出 7 token' },
+      { label: '调用记录', value: '共 2 次（#12、#13）' },
+    ])
+  })
+})
+
+describe('callRecordIds', () => {
+  it('走托管通道的步带着调用记录行号；人工、规则、自带 Key 直连、旧行都是空', () => {
+    expect(
+      callRecordIds(row(1, { source: 'llm', sourceMeta: { model: 'stub-model', callAuditIds: [12] } })),
+    ).toEqual([12])
+    expect(callRecordIds(row(1, { source: 'llm', sourceMeta: { model: 'stub-model' } }))).toEqual([])
+    expect(callRecordIds(row(1))).toEqual([])
+    expect(callRecordIds(row(1, { source: null }))).toEqual([])
+  })
+})
+
+describe('callRecordLines', () => {
+  it('一条记录两行：行号与成败耗时 / 哪家哪个模型与用量', () => {
+    expect(
+      callRecordLines({
+        id: 12,
+        ts: '2026-12-06T10:00:00',
+        providerId: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        ok: true,
+        latencyMs: 320,
+        promptTokens: 812,
+        completionTokens: 40,
+      }),
+    ).toEqual([
+      { label: '#12', value: '成功 · 320 ms' },
+      { label: '', value: 'MiniMax / MiniMax-M3.1-Flash · 输入 812 · 输出 40 token' },
+    ])
+  })
+
+  it('失败的记录把分类翻成白话；没有用量就不写；认不出的厂商原样写代号', () => {
+    expect(
+      callRecordLines({
+        id: 13,
+        ts: '2026-12-06T10:00:00',
+        providerId: 'zhipu-coding',
+        model: 'glm-5.2',
+        ok: false,
+        latencyMs: 1204,
+        errorCode: 'upstream_server_error',
+      }),
+    ).toEqual([
+      { label: '#13', value: '失败：厂商服务出错 · 1204 ms' },
+      { label: '', value: '智谱 GLM（编码套餐） / glm-5.2' },
+    ])
+    expect(
+      callRecordLines({
+        id: 14,
+        ts: '2026-12-06T10:00:00',
+        providerId: 'someone-new',
+        model: 'm',
+        ok: false,
+        latencyMs: 5,
+        errorCode: 'something_new',
+      }),
+    ).toEqual([
+      { label: '#14', value: '失败：厂商调用失败（something_new） · 5 ms' },
+      { label: '', value: 'someone-new / m' },
+    ])
+    // 后端没给厂商代号时只写模型
+    expect(
+      callRecordLines({ id: 15, ts: '', providerId: '', model: 'm', ok: true, latencyMs: 5 })[1],
+    ).toEqual({ label: '', value: 'm' })
+
+    // 失败的尝试用量是 null：不写成「输入 0 · 输出 0 token」
+    expect(
+      callRecordLines({
+        id: 16,
+        ts: '',
+        providerId: 'minimax',
+        model: 'MiniMax-M3.1-Flash',
+        ok: false,
+        latencyMs: 5099,
+        promptTokens: null as unknown as number,
+        completionTokens: null as unknown as number,
+        errorCode: 'upstream_unreachable',
+      })[1],
+    ).toEqual({ label: '', value: 'MiniMax / MiniMax-M3.1-Flash' })
+  })
+})
+
+describe('explainCallError', () => {
+  it('后端的分类各有白话，没给分类也说一句', () => {
+    expect(explainCallError('upstream_unreachable')).toBe('连不上厂商（网络不通或超时）')
+    expect(explainCallError('upstream_rate_limited')).toBe('厂商限流了')
+    expect(explainCallError('upstream_client_error')).toContain('密钥')
+    expect(explainCallError('upstream_invalid_response')).toContain('读不懂')
+    expect(explainCallError(undefined)).toBe('厂商调用失败')
   })
 })
 
@@ -209,5 +323,31 @@ describe('provenanceOfProposal', () => {
         references: [],
       }),
     ).toEqual({ kind: 'llm', clamped: false, raw: '{"forceX": 5, "forceZ": 0}' })
+  })
+
+  it('走托管通道时带上调用记录行号；直连没有行号就不带这一项', () => {
+    const minimal = {
+      action: { forceX: 5, forceZ: 0 },
+      source: { provider: 'minimax', model: 'stub-model' },
+      raw: '{"forceX": 5, "forceZ": 0}',
+      clamped: false,
+      original: null,
+      references: [],
+    }
+    expect(provenanceOfProposal({ ...minimal, auditIds: [12, 13] })).toEqual({
+      kind: 'llm',
+      model: 'stub-model',
+      providerId: 'minimax',
+      clamped: false,
+      raw: '{"forceX": 5, "forceZ": 0}',
+      callAuditIds: [12, 13],
+    })
+    expect(provenanceOfProposal({ ...minimal, auditIds: [] })).toEqual({
+      kind: 'llm',
+      model: 'stub-model',
+      providerId: 'minimax',
+      clamped: false,
+      raw: '{"forceX": 5, "forceZ": 0}',
+    })
   })
 })

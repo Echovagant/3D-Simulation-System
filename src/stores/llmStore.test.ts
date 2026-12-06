@@ -594,6 +594,71 @@ describe('LLM store · 批量评测通道', () => {
     expect(store.callCount).toBe(0)
   })
 
+  it('托管模式：结果带实际答上那家与调用记录行号（故障转移后不一定是请求里点名的那家）', async () => {
+    const store = useLlmStore()
+    const { mock } = backend({
+      content: '{"forceX": 1, "forceZ": 0}',
+      providerId: 'deepseek',
+      model: 'deepseek-flash',
+      auditIds: [12, 13],
+    })
+    vi.stubGlobal('fetch', mock)
+    await store.setHostingMode('hosted')
+
+    const result = await store.invokeForEvaluation(messages, 100)
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.providerId).toBe('deepseek')
+    expect(result.model).toBe('deepseek-flash')
+    expect(result.auditIds).toEqual([12, 13])
+
+    // 交互通道拿到的是同一份回执
+    const interactive = await store.invoke(messages, 100)
+    expect(interactive.ok).toBe(true)
+    if (!interactive.ok) return
+    expect(interactive.providerId).toBe('deepseek')
+    expect(interactive.auditIds).toEqual([12, 13])
+  })
+
+  it('托管模式：厂商没答上时，失败结果带着那几次尝试的行号——两条通道都带', async () => {
+    const failing = vi.fn(async (url: string) => {
+      const target = String(url)
+      if (target.endsWith('/api/llm/keys')) {
+        return jsonResponse([{ providerId: 'minimax', configured: true }])
+      }
+      if (target.endsWith('/api/llm/complete')) {
+        return jsonResponse(
+          {
+            error: {
+              code: 'llm_upstream_failed',
+              message: '厂商服务出错',
+              detail: { auditIds: [12, 13], code: 'upstream_server_error' },
+            },
+          },
+          502,
+        )
+      }
+      return jsonResponse({}, 404)
+    })
+    vi.stubGlobal('fetch', failing)
+
+    const store = useLlmStore()
+    await store.setHostingMode('hosted')
+    const evaluated = await store.invokeForEvaluation(messages, 100)
+    expect(evaluated.ok).toBe(false)
+    expect(evaluated.auditIds).toEqual([12, 13])
+
+    // 评测失败会让托管通道进冷却，交互通道的下一次根本不出网：
+    // 所以交互通道单独换一个新 store 来验
+    setActivePinia(createPinia())
+    const fresh = useLlmStore()
+    await fresh.setHostingMode('hosted')
+    const interactive = await fresh.invoke(messages, 100)
+    expect(interactive.ok).toBe(false)
+    expect(interactive.auditIds).toEqual([12, 13])
+  })
+
   it('评测失败后进入冷却：下一次立即返回「冷却中」，不再出网', async () => {
     const store = useLlmStore()
     const { mock, completeCalls } = backend(new TypeError('Failed to fetch'))
@@ -632,6 +697,8 @@ describe('LLM store · 批量评测通道', () => {
     const result = await store.invokeForEvaluation(messages, 100)
     expect(result.ok).toBe(false)
     expect(result.error).toContain('今日调用次数已用完')
+    // 配额拦在了出网之前：没有打到厂商，也就没有调用记录可对
+    expect(result).not.toHaveProperty('auditIds')
   })
 
   it('resetEvaluationBudget 重置计数并接受新上限', async () => {

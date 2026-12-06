@@ -78,6 +78,7 @@ export interface LlmForceDecision {
   /**
    * 下面这些是写进审计行用的留档。provider / model 只在这一步的力出自模型时才有
    * （问模型的那一步，或沿用它的力的一步）；其余几项只在 usedLlm 为真时有值。
+   * auditIds 例外：这一步只要问过模型（成败不论）就带着对应的托管调用记录行号。
    */
   provider?: string
   model?: string
@@ -91,6 +92,8 @@ export interface LlmForceDecision {
   raw?: string
   /** 这次用的提示词版本（正文的内容哈希） */
   promptVersion?: string
+  /** 走托管通道时，这一步问模型对应的调用记录行号；没问模型的那几步没有 */
+  auditIds?: number[]
 }
 
 export const createLlmPolicyState = (): LlmPolicyState => ({
@@ -263,6 +266,8 @@ export const decideLlmForce = async (input: {
           consecutiveFailures,
           llmCalls: state.llmCalls + callIncrement,
         }),
+        // 问是问过了：失败的几次尝试也留得下调用记录行号
+        ...(proposal.auditIds ? { auditIds: proposal.auditIds } : {}),
       }
     }
     // 沿用的是上一次模型出的力，就写那一次的模型；换规则顶上则没有模型可写
@@ -280,6 +285,7 @@ export const decideLlmForce = async (input: {
       },
       ...(lastAction && state.lastProvider ? { provider: state.lastProvider } : {}),
       ...(lastAction && state.lastModel ? { model: state.lastModel } : {}),
+      ...(proposal.auditIds ? { auditIds: proposal.auditIds } : {}),
     }
   }
 
@@ -312,5 +318,6 @@ export const decideLlmForce = async (input: {
       : {}),
     raw: proposal.raw,
     ...(proposal.promptVersion ? { promptVersion: proposal.promptVersion } : {}),
+    ...(proposal.auditIds ? { auditIds: proposal.auditIds } : {}),
   }
 }

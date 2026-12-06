@@ -209,6 +209,11 @@ export interface GymInvokeResult {
   emptyReason?: 'truncated' | 'empty'
   /** 托管通道的 token 用量（自带 Key 直连没有时为 undefined） */
   usage?: { promptTokens?: number; completionTokens?: number }
+  /** 实际答上那家：托管通道故障转移后可能不是请求里点名的那家（自带 Key 直连时没有） */
+  providerId?: string
+  model?: string
+  /** 托管通道为这次请求写下的调用记录行号，成败都带着（自带 Key 直连时没有） */
+  auditIds?: number[]
 }
 
 export type GymInvokeFn = (
@@ -235,8 +240,11 @@ export interface ForceProposalSource {
   baseUrl?: string
 }
 
+/** 托管通道为这次请求写下的调用记录行号（成败不论）；自带 Key 直连时没有 */
+export type ProposalAuditIds = { auditIds?: number[] }
+
 export type ForceProposalResult =
-  | {
+  | ({
       ok: true
       action: GymForceAction
       /** 合力模长超安全上限，被解析层等比缩回 */
@@ -252,8 +260,8 @@ export type ForceProposalResult =
       latencyMs?: number
       /** 这次用的提示词版本（正文的内容哈希），写进审计行用 */
       promptVersion?: string
-    }
-  | { ok: false; error: string; raw: string }
+    } & ProposalAuditIds)
+  | ({ ok: false; error: string; raw: string } & ProposalAuditIds)
 
 const round4 = (value: number): number => Number(value.toFixed(4))
 
@@ -360,11 +368,6 @@ export const proposeForceAction = async (
 ): Promise<ForceProposalResult> => {
   const invoke = options.invoke ?? defaultInvoke
   const startedAt = Date.now()
-  const source: ForceProposalSource = {
-    ...(options.provider ? { provider: options.provider } : {}),
-    ...(options.model ? { model: options.model } : {}),
-    ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-  }
 
   let result: GymInvokeResult
   try {
@@ -378,8 +381,12 @@ export const proposeForceAction = async (
     return { ok: false, error: `LLM 调用异常：${message}`, raw: '' }
   }
 
+  // 问过模型就有对应的调用记录，成败不论；出网口自己抛了异常的那种连记录都还没有
+  const auditIds: ProposalAuditIds =
+    result.auditIds && result.auditIds.length > 0 ? { auditIds: result.auditIds } : {}
+
   if (!result.ok) {
-    return { ok: false, error: result.error || 'LLM 调用失败', raw: '' }
+    return { ok: false, error: result.error || 'LLM 调用失败', raw: '', ...auditIds }
   }
 
   // 「正文为空」分两种：被输出预算截断（可重试）与模型真没给（调大也没用）
@@ -391,11 +398,22 @@ export const proposeForceAction = async (
           ? '模型输出被长度上限截断（推理占用了输出预算），可稍后重试'
           : '模型返回了空内容，可稍后重试',
       raw: '',
+      ...auditIds,
     }
   }
 
+  // 托管通道故障转移后，实际出主意的不一定是请求里点名的那家：以出网口报回来的为准。
+  // 报了实际应答方，请求里那个端点地址就对不上了，不再带着
+  const source: ForceProposalSource = {
+    ...(options.provider ? { provider: options.provider } : {}),
+    ...(options.model ? { model: options.model } : {}),
+    ...(options.baseUrl && !result.providerId ? { baseUrl: options.baseUrl } : {}),
+    ...(result.providerId ? { provider: result.providerId } : {}),
+    ...(result.model ? { model: result.model } : {}),
+  }
+
   const parsed = parseForceProposal(result.content, snapshot.forceLimit, source)
-  if (!parsed.ok) return parsed
+  if (!parsed.ok) return { ...parsed, ...auditIds }
 
   // usage / 耗时 / 提示词版本不属于解析层的职责，由这一层在 ok 结果上原样附回
   return {
@@ -403,5 +421,6 @@ export const proposeForceAction = async (
     ...(result.usage ? { usage: result.usage } : {}),
     latencyMs: Date.now() - startedAt,
     promptVersion: await gymDecisionPromptVersion((options.references ?? []).length > 0),
+    ...auditIds,
   }
 }

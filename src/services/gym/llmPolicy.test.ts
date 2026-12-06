@@ -270,4 +270,64 @@ describe('decideLlmForce · 写进审计行的留档', () => {
     expect(rule).not.toHaveProperty('provider')
     expect(rule).not.toHaveProperty('model')
   })
+
+  it('问过模型就带调用记录行号：成功的、失败后沿用的、规则顶上的都带；没问模型的步不带', async () => {
+    const failWithRecord = () =>
+      vi.fn(async () => ({
+        ok: false as const,
+        content: '',
+        error: '厂商服务出错',
+        auditIds: [13],
+      }))
+    const okWithRecord = () =>
+      vi.fn(async () => ({
+        ok: true as const,
+        content: '{"forceX": 5, "forceZ": 0}',
+        providerId: 'minimax',
+        model: 'stub-model',
+        auditIds: [12],
+      }))
+
+    const first = await decideLlmForce(
+      makeInput({ config: makeConfig({ invoke: okWithRecord(), ...named }) }),
+    )
+    expect(first.usedLlm).toBe(true)
+    expect(first.auditIds).toEqual([12])
+
+    // 沿用上一次的力：这一步没有重新问模型，没有新的行号
+    const reused = await decideLlmForce(
+      makeInput({ step: 1, state: first.state, config: makeConfig({ ...named }) }),
+    )
+    expect(reused).not.toHaveProperty('auditIds')
+
+    // 失败后沿用模型上一次的力：这一步问过了，带着失败那次的行号
+    const kept = await decideLlmForce(
+      makeInput({
+        step: 5,
+        state: reused.state,
+        config: makeConfig({ invoke: failWithRecord(), ...named }),
+      }),
+    )
+    expect(kept.fallback).toBe(true)
+    expect(kept.auditIds).toEqual([13])
+
+    // 还没有模型出的力可沿用：规则顶上，同样问过了
+    const rule = await decideLlmForce(
+      makeInput({ config: makeConfig({ invoke: failWithRecord(), ...named }) }),
+    )
+    expect(rule.fallback).toBe(true)
+    expect(rule.auditIds).toEqual([13])
+
+    // 预算耗尽的那一步没有出网，也就没有行号
+    const limited = makeConfig({
+      invoke: okWithRecord(),
+      decisionInterval: 5,
+      maxCallsPerRun: 1,
+      ...named,
+    })
+    const spent = await decideLlmForce(makeInput({ config: limited }))
+    const exhausted = await decideLlmForce(makeInput({ step: 5, config: limited, state: spent.state }))
+    expect(exhausted.state.budgetExhausted).toBe(true)
+    expect(exhausted).not.toHaveProperty('auditIds')
+  })
 })

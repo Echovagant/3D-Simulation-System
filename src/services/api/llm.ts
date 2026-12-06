@@ -70,6 +70,26 @@ export interface LlmCompleteResult {
    * 调大上限能救），其余 = 模型确实没给正文（调大也没用）。
    */
   finishReason?: string
+  /** 这次请求写下的托管调用记录行号，按尝试的先后（故障转移里失败的尝试也在内） */
+  auditIds?: number[]
+}
+
+/**
+ * 一条托管调用记录：一次对厂商的尝试。
+ *
+ * 只有「发生了什么」——哪家、哪个模型、成败、耗时、用量、错误分类；
+ * 不含密钥、请求正文或厂商返回的原文。
+ */
+export interface LlmCallRecord {
+  id: number
+  ts: string
+  providerId: string
+  model: string
+  ok: boolean
+  latencyMs: number
+  promptTokens?: number
+  completionTokens?: number
+  errorCode?: string
 }
 
 /** 今日配额 */
@@ -152,6 +172,7 @@ export const completeLlm = async (
     providerId?: string
     model?: string
     finishReason?: string
+    auditIds?: unknown
   }>('/api/llm/complete', {
     method: 'POST',
     headers: ownerHeaders(ownerToken),
@@ -164,13 +185,60 @@ export const completeLlm = async (
     }),
   })
   const usage = normalizeUsage(raw.usage)
+  const auditIds = rowNumbers(raw.auditIds)
   return {
     content: typeof raw.content === 'string' ? raw.content : '',
     providerId: typeof raw.providerId === 'string' ? raw.providerId : '',
     model: typeof raw.model === 'string' ? raw.model : '',
     ...(typeof raw.finishReason === 'string' ? { finishReason: raw.finishReason } : {}),
     ...(usage ? { usage } : {}),
+    ...(auditIds.length > 0 ? { auditIds } : {}),
   }
+}
+
+/** 调用记录的行号是正整数；不合形状的值不往外传 */
+const rowNumbers = (value: unknown): number[] =>
+  Array.isArray(value)
+    ? value.filter((item): item is number => Number.isInteger(item) && (item as number) >= 1)
+    : []
+
+/** 一次最多查多少条调用记录（与后端同一上限） */
+const CALL_IDS_MAX = 50
+
+/** 后端把「没有」写成 null（失败的尝试没有用量）；这里统一成没有这个字段 */
+const normalizeCallRecord = (raw: LlmCallRecord): LlmCallRecord => {
+  const { promptTokens, completionTokens, ...rest } = raw
+  return {
+    ...rest,
+    ...(typeof promptTokens === 'number' ? { promptTokens } : {}),
+    ...(typeof completionTokens === 'number' ? { completionTokens } : {}),
+  }
+}
+
+/**
+ * 按行号取托管调用记录（只回自己的）。按传入的先后回；
+ * 不是自己的、不存在的行号不会报错，只是不在结果里。
+ */
+export const listLlmCalls = async (ownerToken: string, ids: number[]): Promise<LlmCallRecord[]> => {
+  const asked = ids.slice(0, CALL_IDS_MAX)
+  const rows = await apiRequest<LlmCallRecord[]>(
+    `/api/llm/calls?ids=${encodeURIComponent(asked.join(','))}`,
+    {
+      headers: ownerHeaders(ownerToken),
+    },
+  )
+  return rows.map(normalizeCallRecord)
+}
+
+/**
+ * 托管调用失败时，这次请求写下的调用记录行号（后端放在错误详情里）。
+ * 配额用完、没配 key 这些还没打到厂商的失败没有行号；不是这类错误也回空。
+ */
+export const auditIdsOfError = (error: unknown): number[] => {
+  if (typeof error !== 'object' || error === null || !('detail' in error)) return []
+  const detail = (error as { detail?: unknown }).detail
+  if (typeof detail !== 'object' || detail === null || !('auditIds' in detail)) return []
+  return rowNumbers((detail as { auditIds?: unknown }).auditIds)
 }
 
 /** 今日配额 */

@@ -16,6 +16,7 @@ import {
   parseGeneratedScene,
 } from '@/services/llm/sceneGeneration'
 import {
+  auditIdsOfError,
   completeLlm,
   deleteLlmKey,
   getLlmQuota,
@@ -63,6 +64,11 @@ export interface EvaluationInvokeResult {
   error?: string
   emptyReason?: 'truncated' | 'empty'
   usage?: LlmUsage
+  /** 实际答上那家：后端可能故障转移过，不一定是请求里点名的那家（托管通道才有） */
+  providerId?: string
+  model?: string
+  /** 托管通道为这次请求写下的调用记录行号，成败都带着（托管通道才有） */
+  auditIds?: number[]
 }
 
 /** 批量评测通道的出网口签名（runner 注入，不碰交互计数） */
@@ -498,6 +504,9 @@ export const useLlmStore = defineStore('llm', () => {
    *
    * 只负责拼归一化请求与归一化回执；计数、冷却与错误位由调用方决定，
    * 避免评测通道复制一份网络代码后与交互通道悄悄漂移。
+   *
+   * 回执里带着实际答上那家与这次请求的调用记录行号：故障转移后出主意的不一定是
+   * 请求里点名的那家，调用方留档时以这里报回来的为准。
    */
   const requestHostedCompletion = async (
     messages: LlmMessage[],
@@ -524,6 +533,9 @@ export const useLlmStore = defineStore('llm', () => {
       ...(result.content ? {} : { emptyReason }),
       ...(result.finishReason ? { finishReason: result.finishReason } : {}),
       ...(result.usage ? { usage: result.usage } : {}),
+      ...(result.providerId ? { providerId: result.providerId } : {}),
+      ...(result.model ? { model: result.model } : {}),
+      ...(result.auditIds ? { auditIds: result.auditIds } : {}),
     }
   }
 
@@ -579,7 +591,14 @@ export const useLlmStore = defineStore('llm', () => {
         lastFailure.value = message
         hostedCooldownUntil = Date.now() + llmConfig.cooldownMs
       }
-      return { ok: false as const, content: '', error: message }
+      // 厂商没答上时，失败的几次尝试也写下了调用记录：行号留给调用方去对
+      const auditIds = auditIdsOfError(error)
+      return {
+        ok: false as const,
+        content: '',
+        error: message,
+        ...(auditIds.length > 0 ? { auditIds } : {}),
+      }
     }
   }
 
@@ -636,7 +655,8 @@ export const useLlmStore = defineStore('llm', () => {
       hostedError.value = message
       // 评测失败也进托管冷却：后端在抖时别让下一批请求继续砸它
       hostedCooldownUntil = Date.now() + llmConfig.cooldownMs
-      return { ok: false, content: '', error: message }
+      const auditIds = auditIdsOfError(error)
+      return { ok: false, content: '', error: message, ...(auditIds.length > 0 ? { auditIds } : {}) }
     }
   }
 
