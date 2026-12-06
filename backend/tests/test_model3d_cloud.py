@@ -50,12 +50,22 @@ class FakeCloud:
 
 
 @pytest.fixture(autouse=True)
-def _isolate(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """每个用例从干净的 KEK 缓存与 host 模式开始（与 LLM 托管测试同一约定）。"""
+def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+    """每个用例从干净的 KEK 缓存与 host 模式开始（与 LLM 托管测试同一约定）。
+
+    输入图与产物落到临时目录：不往开发用的 backend_data 里写文件。
+    用例结束后核对一次真实目录，漏写了直接判失败。
+    """
     key_vault.clear_kek_cache()
     monkeypatch.setattr(settings, "llm_key_master_key", "unit-test-master-key")
+    monkeypatch.setattr(settings, "model3d_cloud_output_dir", str(tmp_path / "model3d"))
+    real_dir = model3d_cloud.backend_dir() / "backend_data" / model3d_cloud.OUTPUT_DIR_NAME
+    before = {entry for entry in real_dir.iterdir()} if real_dir.is_dir() else set()
     yield
     key_vault.clear_kek_cache()
+    after = {entry for entry in real_dir.iterdir()} if real_dir.is_dir() else set()
+    leaked = sorted(entry.name for entry in after - before)
+    assert not leaked, f"用例往开发用的数据目录里写了文件：{leaked}"
 
 
 @pytest.fixture
