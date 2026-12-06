@@ -34,7 +34,8 @@ const DEAD = [
   '@tsparticles/vue3',
   'tsparticles',
   // Font Awesome 的 svg-core 通道整体下线后（2026-11），这三个包零引用：
-  // 图标只走 fontawesome-free 的 webfont CSS 通道，不需要 JS 侧注册
+  // 图标走 webfont 通道，不需要 JS 侧注册。webfont 本身也是按用到的图标取的子集
+  // （scripts/build-icon-font.mjs），所以 fontawesome-free 只在构建期用得到
   '@fortawesome/fontawesome-svg-core',
   '@fortawesome/free-solid-svg-icons',
   '@fortawesome/vue-fontawesome',
@@ -73,8 +74,8 @@ const declared = { ...pkg.dependencies, ...pkg.devDependencies }
 for (const name of DEAD) {
   if (name in declared) failures.push(`package.json 重新声明了 ${name}`)
 }
-if (!('@fortawesome/fontawesome-free' in (pkg.dependencies ?? {}))) {
-  failures.push('package.json 缺少 @fortawesome/fontawesome-free 的显式声明')
+if (!('@fortawesome/fontawesome-free' in (pkg.devDependencies ?? {}))) {
+  failures.push('package.json 的 devDependencies 里缺少 @fortawesome/fontawesome-free（生成图标字体子集要用）')
 }
 
 if (failures.length > 0) {

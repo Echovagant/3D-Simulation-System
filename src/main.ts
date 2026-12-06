@@ -6,11 +6,10 @@ import { createPinia } from "pinia";
 
 import { installTelemetryReporter } from "@/services/api/telemetry";
 
-// 图标走 Font Awesome 的 webfont 通道：fontawesome.css 提供基类/动画/图标映射，
-// solid.css 只补 solid 字重的 @font-face。不用 all.min.css——它还会把
-// regular / brands / v4compatibility 三套用不到的字体文件带进构建产物。
-import '@fortawesome/fontawesome-free/css/fontawesome.min.css'
-import '@fortawesome/fontawesome-free/css/solid.min.css'
+// 图标走 Font Awesome 的 webfont 通道，但字体和样式都是按源码里实际用到的图标取的子集
+// （scripts/build-icon-font.mjs 生成，闸门保证产物与源码一致）。直接引完整包会把
+// 一千九百多个图标、150 多 KB 的字体和 400 多 KB 的 ttf 回退文件带进构建产物。
+import './assets/styles/icon-font.css'
 // 设计令牌必须最先加载：后面的 kit / 页面样式全部引用它定义的 --bg-* / --text-* 变量
 import './assets/styles/tokens.css'
 import './assets/styles/global.css'

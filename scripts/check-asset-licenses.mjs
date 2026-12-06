@@ -32,9 +32,15 @@ const notes = []
  *   https://kenney.nl/（CC0 1.0）
  * - Poly Haven：cassette_player / cross_pein_hammer / russian_food_cans_01
  *   https://polyhaven.com/（CC0 1.0）
+ *
+ * 第三方资产的派生物（SIL OFL 1.1，允许修改后再分发）：
+ * - Font Awesome Free：fa-solid-900.subset.woff2 是按本项目用到的图标取的子集
+ *   （scripts/build-icon-font.mjs 生成），不是原文件，但同样要留署名。
+ *
  * 键为资产文件名（basename），值为必须出现在 NOTICE 里的署名片段。
  */
 const THIRD_PARTY = new Map([
+  ['fa-solid-900.subset.woff2', 'Font Awesome Free'],
   ['alien.glb', 'Kenney (CC0 1.0)'],
   ['astronaut.glb', 'Kenney (CC0 1.0)'],
   ['robot.glb', 'Kenney (CC0 1.0)'],
@@ -249,6 +255,9 @@ const PERMISSIVE = new Set([
   'OFL-1.1', 'MPL-2.0', 'Python-2.0', 'BSD-3-Clause-Clear',
   'CC-BY-4.0 AND OFL-1.1 AND MIT', 'CC-BY-4.0 AND MIT', 'Apache-2.0 AND MIT',
   'MPL-2.0 OR Apache-2.0', 'Apache-2.0 OR MIT', 'MIT OR Apache-2.0',
+  // pako（图标字体子集工具的间接依赖，只在本机构建时用）：随包 LICENSE 是 MIT 全文，
+  // 包内另含一段源自 zlib 的代码，所以声明成两个协议同时成立
+  'MIT AND Zlib',
 ])
 
 /** 明确禁止的协议（含传染性 / 禁止商用） */

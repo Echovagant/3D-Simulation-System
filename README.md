@@ -25,7 +25,7 @@
   <tr>
     <td align="center"><b>15.58 KB</b><br><sub>入口 chunk · 上限 1.5 MB</sub></td>
     <td align="center"><b>1041</b><br><sub>测试用例 · 107 个文件</sub></td>
-    <td align="center"><b>15</b><br><sub>构建闸门 · 全绿</sub></td>
+    <td align="center"><b>16</b><br><sub>构建闸门 · 全绿</sub></td>
     <td align="center"><b>4</b><br><sub>后端闸门 · ruff/mypy/pytest</sub></td>
   </tr>
 </table>
@@ -188,7 +188,7 @@ cd 3D-Simulation-System
 npm install
 
 npm run dev        # 开发服务器
-npm run build      # 类型检查 + 构建 + 测试 + 15 道闸门
+npm run build      # 类型检查 + 构建 + 测试 + 16 道闸门
 npm run preview    # 预览生产产物
 ```
 
@@ -197,7 +197,7 @@ npm run preview    # 预览生产产物
 | 命令 | 作用 |
 | --- | --- |
 | `npm run dev` | 开发服务器 |
-| `npm run build` | 类型检查 + 构建 + 测试 + 15 道闸门 |
+| `npm run build` | 类型检查 + 构建 + 测试 + 16 道闸门 |
 | `npm test` | Vitest 全量用例（107 个测试文件 / 1041 个用例） |
 | `npm run verify:all` | 单独跑全部闸门 |
 | `npm run verify:backend` | 后端闸门：ruff + 格式 + mypy + pytest |
@@ -207,6 +207,7 @@ npm run preview    # 预览生产产物
 | `npm run verify:llm-live` | 真厂商连通性验证：用自己的 key 跑一遍控制器提示词（需要 key 与网络，不在构建链里） |
 | `npm run build:all` | 前后端一起跑（前端构建 + 后端闸门） |
 | `npm run gen:models` | 用几何配方重新生成 9 个模型与缩略图 |
+| `npm run gen:icon-font` | 按源码里实际用到的图标重新生成图标字体子集（增删图标后跑一次；`verify:icon-font` 会拦住过期的产物） |
 | `npm run gen:docs` | 重新生成封面与页面截图（演武场那张会把仿真跑起来再拍） |
 | `npm run record:demo` | 重新录制 README 里那段演示（产出 GIF 与 MP4） |
 
@@ -382,14 +383,14 @@ flowchart LR
 
 ## 质量保障
 
-`npm run build` 会依次跑完类型检查、构建、全部测试，并用 **15 道构建闸门**守住不回退：
-入口体积、README 数字与产物对账、**仿真规格与源码逐项对账**、资产来源与协议、仓库里不许有疑似密钥、零引用依赖、
+`npm run build` 会依次跑完类型检查、构建、全部测试，并用 **16 道构建闸门**守住不回退：
+入口体积、图标字体子集与源码一致、README 数字与产物对账、**仿真规格与源码逐项对账**、资产来源与协议、仓库里不许有疑似密钥、零引用依赖、
 **深色界面的配色必须达到 WCAG AA**、**死 Tailwind 类名不得超过 74 处** 等。任何一道不过，构建就失败。
 
 | 指标 | 数值 |
 | --- | --- |
-| 产物体积 | 11.42 MB |
-| 运行时依赖 | 6 个 |
+| 产物体积 | 10.82 MB |
+| 运行时依赖 | 5 个 |
 | 可加载模型 | 24 个（9 个程序化生成 + 15 个 CC0 开源资产） |
 | 类型检查 | 0 错误 |
 | 页面体检 | 6 个页面 0 console error / 0 未捕获异常 / 0 网络失败 |
@@ -431,14 +432,15 @@ CI 在 Python 3.12 / 3.13 / 3.14 三个版本上各跑一遍——
 ## 贡献
 
 欢迎提 Issue 与 PR。动手前先读 [`DESIGN.md`](DESIGN.md)，
-**改完必须跑 `npm run build`**，15 道闸门全绿才算完成。
+**改完必须跑 `npm run build`**，16 道闸门全绿才算完成。
 
 ## 许可证
 
 **Apache License 2.0**，完整文本见 [`LICENSE`](LICENSE)。
 
-仓库里的每一份非源码资产（9 个模型、9 张缩略图、logo、favicon、封面、页面截图、演示录屏）
-都由本仓库的脚本生成，随 Apache-2.0 发布，**不含任何第三方模型、贴图或字体素材**。
+仓库里的非源码资产分三类：本项目脚本生成的（9 个程序化模型、模型缩略图、logo、favicon、封面、页面截图、演示录屏）
+随 Apache-2.0 发布；15 个 CC0 模型属公有领域；图标字体是 Font Awesome Free Solid 的子集（只含本项目用到的字形，SIL OFL 1.1），
+不在 Apache-2.0 的授权范围内。后两类的来源与署名见 [`NOTICE`](NOTICE)。
 
 ## 致谢
 
