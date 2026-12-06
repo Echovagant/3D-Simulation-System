@@ -14,11 +14,12 @@ dev = [
   "pytest>=8.0",
 ]
 
-# 依赖来源固定走镜像（与 backend 同一套约定）：锁文件记 canonical 地址，
-# 换台机器 `uv sync` 拿到的还是同一批包。
+# 依赖来源固定为官方 PyPI（与 backend 同一套约定）：锁文件记的是官方地址，
+# 换台机器 `uv sync` 拿到的还是同一批包（版本与哈希一致）。
+# 默认索引一旦指到镜像，再跑 `uv sync` / `uv lock` 会把锁文件地址整个改写成镜像，不要提交这样的改动。
 [[tool.uv.index]]
 name = "pypi"
-url = "https://mirrors.aliyun.com/pypi/simple/"
+url = "https://pypi.org/simple/"
 default = true
 
 [build-system]
