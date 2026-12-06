@@ -4,7 +4,7 @@
  * 这里**只画占位字符**，不画背景：
  * 分类渐变由 `.model-preview--<category>` 这条 CSS 规则提供，
  * 这样占位条目和真实渲染图共用同一层背景，配色只有一个真源。
- * 真实模型的缩略图是**渲染出来的 PNG**（见 scripts/render-model-thumbnails.mjs），
+ * 真实模型的缩略图是**渲染出来的 WebP**（见 scripts/render-model-thumbnails.mjs），
  * 透明背景，直接叠在这层渐变上。
  */
 

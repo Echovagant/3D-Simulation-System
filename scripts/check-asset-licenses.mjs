@@ -59,7 +59,7 @@ const SELF_GENERATED = [
   /^docs\/assets\/demo\.mp4$/,
   /^docs\/screenshots\/.+\.png$/,
   /^public\/assets\/models\/(characters|environments|props)\/(mech|drone|hover-guardian|city-street|forest|space-station-interior|arcane-book|energy-blaster|terminal-console)\.glb$/,
-  /^public\/assets\/models\/thumbnails\/.+\.png$/,
+  /^public\/assets\/models\/thumbnails\/.+\.webp$/,
   /^src\/assets\/images\/logo\.png$/,
   /^src\/assets\/images\/logo\.svg$/,
   /^public\/favicon\.ico$/,

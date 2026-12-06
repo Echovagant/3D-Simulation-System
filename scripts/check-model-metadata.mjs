@@ -11,13 +11,33 @@
  * 这道脚本在构建时重新解析一遍 public/ 下的 GLB，逐项比对——
  * 改了文件忘了改这里，或者反过来，都会让构建失败。
  */
-import { readFileSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CSS_WIDTH, CSS_HEIGHT, PIXEL_RATIO, MAX_BYTES } from './lib/thumbnails.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const libraryPath = join(repoRoot, 'src', 'data', 'modelLibrary.ts')
 const publicRoot = join(repoRoot, 'public')
+
+/**
+ * 读缩略图的 WebP 文件头：画布多大、带不带透明通道。
+ *
+ * 本管线产出的有损 WebP 带透明通道时，首块一定是 VP8X（扩展格式），
+ * 紧跟其后是 ALPH；不带透明通道的只有 VP8 / VP8L。
+ */
+const readWebpHeader = (buf) => {
+  const fourcc = (at) => buf.toString('ascii', at, at + 4)
+  if (buf.length < 30 || fourcc(0) !== 'RIFF' || fourcc(8) !== 'WEBP') return null
+  // 简单格式（只有 VP8 / VP8L）没有 VP8X，也就没有这里的透明标志；尺寸只在 VP8X 里记
+  if (fourcc(12) !== 'VP8X') return { width: 0, height: 0, alpha: false }
+  // 偏移 20：1 字节标志（第 4 位 = ALPHA）；偏移 24 起是画布宽、高各 3 字节，存的是实际值减一
+  return {
+    width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+    height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
+    alpha: (buf[20] & 0x10) !== 0,
+  }
+}
 
 /** 读取 GLB 的 JSON chunk，提取实际的文件属性 */
 const readGlb = (absPath) => {
@@ -153,19 +173,32 @@ for (const entry of entries) {
   const thumbnail = entry.thumbnailUrl ?? ''
   if (!thumbnail.startsWith('/assets/models/thumbnails/')) {
     problems.push(
-      `${entry.id} ${entry.name}：缩略图应指向渲染图 /assets/models/thumbnails/*.png，实际 "${thumbnail}"`,
+      `${entry.id} ${entry.name}：缩略图应指向渲染图 /assets/models/thumbnails/*.webp，实际 "${thumbnail}"`,
     )
   } else {
     const thumbPath = join(publicRoot, thumbnail.replace(/^\//, ''))
     if (!existsSync(thumbPath)) {
       problems.push(`${entry.id} ${entry.name}：缩略图文件不存在 -> ${thumbnail}（跑 npm run gen:thumbnails 生成）`)
     } else {
-      const bytes = statSync(thumbPath).size
-      // 真实渲染图至少几十 KB；占位图是内联 SVG，不会走到这里
-      if (bytes < 8 * 1024) {
-        problems.push(`${entry.id} ${entry.name}：缩略图只有 ${bytes} B，疑似不是真实渲染图`)
+      const buf = readFileSync(thumbPath)
+      // 不按字节数猜"像不像渲染图"：直接看文件头。
+      // 透明通道丢了，卡片上的分类底色就被盖住；画布尺寸不对，高分屏上会糊
+      const webp = readWebpHeader(buf)
+      const wantWidth = CSS_WIDTH * PIXEL_RATIO
+      const wantHeight = CSS_HEIGHT * PIXEL_RATIO
+      let shape = '不是 WebP'
+      if (webp) shape = webp.width ? `${webp.width}×${webp.height}` : 'WebP'
+      if (webp && !webp.alpha) shape += '、无透明通道'
+      if (!webp || !webp.alpha || webp.width !== wantWidth || webp.height !== wantHeight) {
+        problems.push(
+          `${entry.id} ${entry.name}：缩略图应是 ${wantWidth}×${wantHeight} 带透明通道的 WebP，实际 ${shape}`,
+        )
+      } else if (buf.length > MAX_BYTES) {
+        problems.push(
+          `${entry.id} ${entry.name}：缩略图 ${buf.length} B，超过单张上限 ${MAX_BYTES} B（跑 npm run gen:thumbnails 重新生成）`,
+        )
       }
-      thumbnailInfo.push(`${entry.name} ${bytes} B`)
+      thumbnailInfo.push(`${entry.name} ${buf.length} B`)
     }
   }
 

@@ -143,17 +143,17 @@
 <div align="center">
 <table>
 <tr>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/mech.png" alt="机甲" width="100%"><br><sub>机甲</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/drone.png" alt="无人机" width="100%"><br><sub>无人机</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/hover-guardian.png" alt="悬浮守卫" width="100%"><br><sub>悬浮守卫</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/space-station-interior.png" alt="太空站内部" width="100%"><br><sub>太空站内部</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/forest.png" alt="森林场景" width="100%"><br><sub>森林场景</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/city-street.png" alt="城市街道" width="100%"><br><sub>城市街道</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/mech.webp" alt="机甲" width="100%"><br><sub>机甲</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/drone.webp" alt="无人机" width="100%"><br><sub>无人机</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/hover-guardian.webp" alt="悬浮守卫" width="100%"><br><sub>悬浮守卫</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/space-station-interior.webp" alt="太空站内部" width="100%"><br><sub>太空站内部</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/forest.webp" alt="森林场景" width="100%"><br><sub>森林场景</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/city-street.webp" alt="城市街道" width="100%"><br><sub>城市街道</sub></td>
 </tr>
 <tr>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/energy-blaster.png" alt="科幻武器" width="100%"><br><sub>科幻武器</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/arcane-book.png" alt="魔法书" width="100%"><br><sub>魔法书</sub></td>
-<td width="16%" align="center"><img src="public/assets/models/thumbnails/terminal-console.png" alt="控制台" width="100%"><br><sub>控制台</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/energy-blaster.webp" alt="科幻武器" width="100%"><br><sub>科幻武器</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/arcane-book.webp" alt="魔法书" width="100%"><br><sub>魔法书</sub></td>
+<td width="16%" align="center"><img src="public/assets/models/thumbnails/terminal-console.webp" alt="控制台" width="100%"><br><sub>控制台</sub></td>
 <td colspan="3" align="center"><sub>—— 9 个程序化生成模型随 Apache-2.0 发布；另有 15 个 CC0 模型见 NOTICE</sub></td>
 </tr>
 </table>
@@ -388,7 +388,7 @@ flowchart LR
 
 | 指标 | 数值 |
 | --- | --- |
-| 产物体积 | 12.69 MB |
+| 产物体积 | 11.42 MB |
 | 运行时依赖 | 6 个 |
 | 可加载模型 | 24 个（9 个程序化生成 + 15 个 CC0 开源资产） |
 | 类型检查 | 0 错误 |

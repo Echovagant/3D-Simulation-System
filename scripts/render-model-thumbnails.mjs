@@ -10,22 +10,25 @@
  * 否则卡片上的图和点进去加载到的东西对不上。
  *
  * 做法：无头 Chrome 打开一个本页，起 three.js + GLTFLoader 加载 GLB，
- * 按包围盒自动取景、布置三点光，截一张**透明背景**的 PNG。
+ * 按包围盒自动取景、布置三点光，截一张**透明背景**的 WebP。
  * 透明背景是为了让卡片容器上的分类渐变透出来（分类配色不丢）。
  *
- * 产物：public/assets/models/thumbnails/<模型名>.png
+ * 为什么存 WebP：模型库一进来 24 张缩略图全部加载（都在浏览器的懒加载阈值内）。
+ * 同样 1024×768、同样带透明通道，PNG 存的是抗锯齿和光照渐变，压不动，合计 1.6 MB；
+ * 有损 WebP 约 0.3 MB，分辨率一点没降。尺寸、像素比、质量见 lib/thumbnails.mjs。
+ *
+ * 产物：public/assets/models/thumbnails/<模型名>.webp
  */
 import { createServer } from 'node:http'
-import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises'
+import { readFile, readdir, mkdir, writeFile, rm } from 'node:fs/promises'
 import { join, extname, basename } from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { CSS_WIDTH as W, CSS_HEIGHT as H, PIXEL_RATIO, QUALITY } from './lib/thumbnails.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const MODELS_ROOT = join(repoRoot, 'public', 'assets', 'models')
 const OUT_DIR = join(MODELS_ROOT, 'thumbnails')
-const W = 512
-const H = 384
 const PORT = 5281
 const DEBUG_PORT = 9281
 
@@ -104,7 +107,7 @@ let currentRoot = null
 const ensureStage = () => {
   if (renderer) return
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
-  renderer.setPixelRatio(2)
+  renderer.setPixelRatio(${PIXEL_RATIO})
   renderer.setSize(W, H)
   renderer.setClearColor(0x000000, 0)
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -281,8 +284,8 @@ const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
 const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
 await send('Page.enable', {}, sessionId)
 await send('Runtime.enable', {}, sessionId)
-await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: false }, sessionId)
-// 截图默认把页面合成到**白底**上，PNG 就不是真透明，
+await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: PIXEL_RATIO, mobile: false }, sessionId)
+// 截图默认把页面合成到**白底**上，图就不是真透明，
 // 卡片上的分类渐变会被盖住。这里把默认背景改成全透明。
 await send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId)
 
@@ -308,14 +311,19 @@ for (const file of files) {
 
   const stats = evaluated.result?.value
   const shot = await send('Page.captureScreenshot', {
-    format: 'png',
-    // 视口已经是 deviceScaleFactor 2，clip 不再叠 scale——
-    // 否则会变成 4x 超采样，文件体积白涨四倍
+    // 带透明通道的 WebP：透明底靠上面的默认背景覆盖，不靠图片格式
+    format: 'webp',
+    // 截图接口收 0–100 的整数，规格里按画布编码的惯例记 0–1
+    quality: Math.round(QUALITY * 100),
+    // 视口已经是 deviceScaleFactor ${PIXEL_RATIO}，clip 不再叠 scale——
+    // 否则会变成 ${PIXEL_RATIO * 2}x 超采样，文件体积白涨四倍
     clip: { x: 0, y: 0, width: W, height: H, scale: 1 },
   }, sessionId)
   const buf = Buffer.from(shot.data, 'base64')
-  const outFile = join(OUT_DIR, `${name}.png`)
+  const outFile = join(OUT_DIR, `${name}.webp`)
   await writeFile(outFile, buf)
+  // 旧版本产物是同名 .png；不清掉的话两张一起进构建产物
+  await rm(join(OUT_DIR, `${name}.png`), { force: true })
 
   results.push({ name, category: file.category, ok: true, bytes: buf.length, ...stats })
   console.log(

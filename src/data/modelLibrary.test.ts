@@ -53,7 +53,7 @@ describe('createModelLibrary', () => {
   it('每个条目的缩略图都指向渲染图，不是占位图', () => {
     for (const m of createModelLibrary()) {
       expect(m.thumbnailUrl, `${m.name} 的缩略图应指向渲染图`).toMatch(
-        /^\/assets\/models\/thumbnails\/.+\.png$/,
+        /^\/assets\/models\/thumbnails\/.+\.webp$/,
       )
     }
   })
