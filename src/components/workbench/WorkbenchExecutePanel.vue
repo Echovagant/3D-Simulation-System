@@ -13,17 +13,21 @@
     </p>
 
     <template v-if="store.currentSessionId">
-      <!-- 动作输入：step 的动作就是 { forceX, forceZ } 两个数（牛顿） -->
-      <label class="wb-field-label" for="wb-action-json">
-        动作 JSON（forceX / forceZ，单位牛）
-      </label>
-      <textarea
-        id="wb-action-json"
-        v-model="actionJson"
-        class="wb-textarea"
-        rows="2"
-        spellcheck="false"
-      ></textarea>
+      <!-- 动作输入：一步的动作就是 X / Z 两个方向上的力（牛顿）；预设按钮会替你填好并发送 -->
+      <div class="wb-action-inputs">
+        <label class="wb-num" for="wb-force-x">
+          X 方向的力（牛）
+          <input id="wb-force-x" v-model="forceXText" type="text" inputmode="decimal" />
+        </label>
+        <label class="wb-num" for="wb-force-z">
+          Z 方向的力（牛）
+          <input id="wb-force-z" v-model="forceZText" type="text" inputmode="decimal" />
+        </label>
+      </div>
+      <p class="wb-action-readout">
+        <span>发送的内容 <code>{{ actionJsonText }}</code></span>
+        <span v-if="forceLimitLabel" :title="'合力超过上限时后端不施加，并回一句修复指令'">{{ forceLimitLabel }}</span>
+      </p>
 
       <!-- 预设动作：step 走 /step，重置走 /reset——两个端点，别混成一个"动作" -->
       <div class="wb-preset-row" role="group" aria-label="预设动作">
@@ -214,10 +218,26 @@ import ContextPreviewDialog from './ContextPreviewDialog.vue'
 
 const store = useGymWorkbenchStore()
 
-const actionJson = ref('{ "forceX": 5, "forceZ": 0 }')
+/** 动作的原始输入（牛顿）；留空或写了非数字都在发送前拦下 */
+const forceXText = ref('5')
+const forceZText = ref('0')
 const localError = ref('')
 /** 上下文预览弹窗开关 */
 const contextPreviewOpen = ref(false)
+
+const readForce = (text: string): number | undefined => {
+  const trimmed = text.trim()
+  if (!trimmed) return undefined
+  const value = Number(trimmed)
+  return Number.isFinite(value) ? value : undefined
+}
+
+/** 发送给后端的动作 JSON：两个数都有效时才显示 */
+const actionJsonText = computed(() => {
+  const forceX = readForce(forceXText.value)
+  const forceZ = readForce(forceZText.value)
+  return forceX === undefined || forceZ === undefined ? '—' : JSON.stringify({ forceX, forceZ })
+})
 
 const openContextPreview = (): void => {
   localError.value = ''
@@ -226,13 +246,19 @@ const openContextPreview = (): void => {
 
 const shortId = (id: string): string => id.slice(0, 8)
 
-/** 预设力：按当前力上限的一半算；没建会话（没有回显）时按 1kg 默认 15N */
+/** 力上限的一句提示：有了会话回显才显示；没有回显时按 1 kg 默认 30 N */
 const HALF_DEFAULT_FORCE = 15
 
-const presetForce = computed<number>(() => {
+const forceLimit = computed<number>(() => {
   const limit = store.currentParams?.forceLimit
-  return typeof limit === 'number' && limit > 0 ? Math.round(limit * 0.5) : HALF_DEFAULT_FORCE
+  return typeof limit === 'number' && limit > 0 ? limit : HALF_DEFAULT_FORCE * 2
 })
+
+const presetForce = computed<number>(() => Math.round(forceLimit.value * 0.5))
+
+const forceLimitLabel = computed(
+  () => `合力上限 ${forceLimit.value.toFixed(0)} N（超出会被拒）`,
+)
 
 const forcePresets = computed(() => {
   const n = presetForce.value
@@ -274,35 +300,21 @@ const observationRows = computed(() => {
   return rows
 })
 
-/** 解析动作文本域：只认 { forceX, forceZ } 两个有限数，其余一律拒在本地 */
+/** 解析两个力输入框：都填了、且是有限数才放行（NaN / Infinity 送到后端也是 422） */
 const parseAction = (): { forceX: number; forceZ: number } | null => {
   localError.value = ''
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(actionJson.value)
-  } catch {
-    localError.value = '动作不是合法 JSON——示例：{ "forceX": 5, "forceZ": 0 }'
-    return null
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    localError.value = '动作要是一个 JSON 对象：{ "forceX": 5, "forceZ": 0 }'
-    return null
-  }
-  const { forceX, forceZ } = parsed as Record<string, unknown>
-  if (typeof forceX !== 'number' || typeof forceZ !== 'number') {
-    localError.value = 'forceX 与 forceZ 都要给，且必须是数字（单位牛）'
-    return null
-  }
-  if (!Number.isFinite(forceX) || !Number.isFinite(forceZ)) {
-    // NaN / Infinity 送到后端也是 422：SQLite 存不了非有限数，不如在本地就拦下
-    localError.value = 'forceX / forceZ 必须是有限数（NaN / Infinity 一律不收）'
+  const forceX = readForce(forceXText.value)
+  const forceZ = readForce(forceZText.value)
+  if (forceX === undefined || forceZ === undefined) {
+    localError.value = 'X 和 Z 方向的力都要填数字（单位牛）——留空或写了别的字符发不出去'
     return null
   }
   return { forceX, forceZ }
 }
 
 const applyPreset = async (forceX: number, forceZ: number): Promise<void> => {
-  actionJson.value = JSON.stringify({ forceX, forceZ })
+  forceXText.value = String(forceX)
+  forceZText.value = String(forceZ)
   await store.stepCurrent(forceX, forceZ)
 }
 
@@ -406,7 +418,7 @@ const referenceLabel = computed(() => {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--text-1);
 }
 
 .wb-current-id {
@@ -425,23 +437,48 @@ const referenceLabel = computed(() => {
   color: var(--text-3);
 }
 
-.wb-field-label {
+/* 动作输入：两个数字框（X / Z 方向的力），下面一行如实显示将要发送的内容 */
+.wb-action-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wb-num {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
   font-size: 12px;
   color: var(--text-2);
 }
 
-.wb-textarea {
+.wb-num input {
   width: 100%;
-  padding: 6px 8px;
+  padding: 5px 8px;
   background: var(--bg-inset);
   color: var(--text-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.5;
-  resize: vertical;
   color-scheme: dark;
+}
+
+.wb-action-readout {
+  margin: 0;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.wb-action-readout code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
 }
 
 .wb-preset-row {
