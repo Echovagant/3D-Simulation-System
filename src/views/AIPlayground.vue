@@ -58,6 +58,16 @@
               label="物理与感知说明"
             />
             <template #actions>
+              <select
+                :value="viewMode"
+                class="ai-view-mode"
+                aria-label="视角模式"
+                @change="onViewModeChange"
+              >
+                <option value="orbit">轨道视角</option>
+                <option value="first">第一人称</option>
+                <option value="third">第三人称</option>
+              </select>
               <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
               <!-- 操作提示默认收起，避免遮挡实时画面；H 键与这个按钮同效 -->
               <button
@@ -90,7 +100,7 @@
               <span class="control-key">滚轮</span>缩放视角
             </p>
             <p class="ai-hint-row ai-hint-row-last">
-              <span class="control-key">Shift</span>+拖动平移视角
+              <span class="control-key">鼠标右键</span>拖动平移视角
             </p>
           </div>
 
@@ -158,7 +168,7 @@
               </div>
             </div>
             <p class="ai-camera-hint">
-              W/S 前后 · A/D 左右 · Q/E 升降 · R 复位 · H 提示
+              鼠标左键旋转 · 右键平移 · 滚轮缩放 · W/A/S/D/Q/E 移动 · R 复位 · H 提示
             </p>
           </div>
         </div>
@@ -198,6 +208,7 @@ import { useCamera } from '@/composables/useCamera'
 import { useScene } from '@/composables/useScene'
 import { useRenderer } from '@/composables/useRenderer'
 import { useControls } from '@/composables/useControls'
+import { useHybridCamera, type ViewMode } from '@/composables/useHybridCamera'
 import { arenaFraming } from '@/config/sceneFraming'
 import { useAI } from '@/composables/useAI'
 import { writeAiLabHandoff } from '@/utils/aiLabHandoff'
@@ -232,6 +243,30 @@ const ai = useAI()
 const aiStore = useAiStore()
 const llmStore = useLlmStore()
 const router = useRouter()
+
+/**
+ * 混合视角：轨道（默认）+ 第一人称 + 第三人称。
+ * 第一/第三人称跟随场景里第一个智能体；没有智能体时停留在轨道视角。
+ */
+const hybridCamera = useHybridCamera({
+  camera: three.camera,
+  controls: controls.controls,
+  domElement: viewportRef,
+  getTargetPosition: () => {
+    const sceneRef = three.scene.value
+    if (!sceneRef) return null
+    let agentObject: THREE.Object3D | null = null
+    sceneRef.traverse((object) => {
+      if (!agentObject && object.name.startsWith('ai-agent-')) agentObject = object
+    })
+    return (agentObject as THREE.Object3D | null)?.position.clone() ?? null
+  },
+})
+const viewMode = hybridCamera.mode
+watch(viewMode, (mode) => hybridCamera.setMode(mode))
+const onViewModeChange = (event: Event): void => {
+  hybridCamera.setMode((event.target as HTMLSelectElement).value as ViewMode)
+}
 
 /** 去评测台失败时的可读提示（不弹窗，就地显示在页头 actions 区） */
 const handoffNotice = ref('')
@@ -320,6 +355,7 @@ const handleKeyDown = (event: KeyboardEvent) => {
   const key = event.key.toLowerCase()
   if (key === 'r') {
     pressedKeys.add(key)
+    hybridCamera.reset()
     camera.setCameraPosition(
       DEFAULT_CAMERA_POSITION.x,
       DEFAULT_CAMERA_POSITION.y,
@@ -340,6 +376,7 @@ const handleKeyUp = (event: KeyboardEvent) => {
 
 /** 键盘平移相机（与右侧按键指示器一致） */
 const updateCameraFromKeys = (delta: number) => {
+  if (viewMode.value !== 'orbit') return
   const activeCamera = three.camera.value
   if (!activeCamera || pressedKeys.size === 0) return
 
@@ -461,6 +498,7 @@ const startAnimationLoop = () => {
 
     controls.updateControls()
     updateCameraFromKeys(delta)
+    hybridCamera.update(delta)
     // 推进智能体运动：内部按固定步长（1/60 秒）切分，逐步施加转向冲量并步进物理引擎
     ai.updateAgents(delta)
 
@@ -721,6 +759,15 @@ onUnmounted(() => {
 }
 
 /* 操作提示开关：放在 3D 面板头，默认收起提示层，不遮挡实时画面 */
+.ai-view-mode {
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-raised);
+  color: var(--text-1);
+  font-size: var(--text-xs);
+}
+
 .ai-hint-toggle {
   padding: 0.25rem 0.65rem;
   font-size: var(--text-xs);

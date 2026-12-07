@@ -611,7 +611,7 @@ const selectedPhysicsRestitution = ref(0.2)
  * worldSize 切换；普通进入实验室时保持 20（既有演示的默认口径）。
  */
 const worldSize = ref<SceneWorldSize>(20)
-let gridHelper: THREE.GridHelper | null = null
+let gridHelper: THREE.Object3D | null = null
 
 /** 环境灯光引用：与编辑器共用同一套应用逻辑 */
 const labLights: SceneEnvironmentLightRig = {
@@ -882,8 +882,10 @@ const rebuildLabGrid = (size = worldSize.value) => {
   if (!scene) return
   if (gridHelper) {
     scene.remove(gridHelper)
-    gridHelper.geometry.dispose()
-    ;(gridHelper.material as THREE.Material).dispose()
+    const mesh = gridHelper as THREE.Mesh
+    mesh.geometry?.dispose()
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+    materials.forEach((material) => material?.dispose())
     gridHelper = null
   }
   gridHelper = createGrid(size)
@@ -2380,8 +2382,10 @@ onUnmounted(() => {
 
   // 释放网格
   if (gridHelper) {
-    gridHelper.geometry.dispose()
-    ;(gridHelper.material as THREE.Material).dispose()
+    const mesh = gridHelper as THREE.Mesh
+    mesh.geometry?.dispose()
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+    materials.forEach((material) => material?.dispose())
     gridHelper = null
   }
 

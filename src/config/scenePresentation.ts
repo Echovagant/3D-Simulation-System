@@ -9,6 +9,7 @@
  * 目的是让基础体场景也读得出体积与层次，而不是一片均匀的灰。
  */
 import * as THREE from 'three'
+import { createGridOverlay } from '@/utils/groundMaterial'
 
 export const SCENE_PRESENTATION = {
   /** 背景色：偏蓝的深灰，比纯黑更有空气感 */
@@ -120,28 +121,20 @@ export const applySceneAtmosphere = (scene: THREE.Scene, worldSize: number): voi
 }
 
 /** 网格线颜色（主/次）——GridHelper 的构造参数顺序是「中心线 / 网格线」 */
-export const createGrid = (worldSize: number): THREE.GridHelper => {
-  // 网格间距随场地放大：40m 每 2m 一条、60m 每 5m 一条。
-  // 原来每 1m 一条在远处会因采样不足产生摩尔纹。
-  const spacing = worldSize >= 60 ? 5 : worldSize >= 30 ? 2 : 1
-  const divisions = Math.max(4, Math.round(worldSize / spacing))
+export const createGrid = (worldSize: number): THREE.Mesh | THREE.GridHelper => {
+  // 优先用「地面网格纹理」：保留每 1m 一条的密度，靠 mipmap + anisotropy 抗摩尔纹，
+  // 不采用「降低网格密度」的方案（实测效果不佳）。
+  const overlay = createGridOverlay(worldSize)
+  if (overlay) return overlay
+  // jsdom / 无 2D canvas：回退到 GridHelper，保证测试与无 canvas 环境可用
   const grid = new THREE.GridHelper(
     worldSize,
-    divisions,
+    worldSize,
     SCENE_PRESENTATION.gridMajor,
     SCENE_PRESENTATION.gridMinor,
   )
   grid.name = 'Grid'
   // 与地面齐平时会 z-fighting：抬高 1 毫米
   grid.position.y = 0.001
-  // 网格线更淡、且不写深度：远处交给雾，减少摩尔纹与「工程图」感
-  const materials = Array.isArray(grid.material) ? grid.material : [grid.material]
-  for (const material of materials) {
-    if (material instanceof THREE.LineBasicMaterial) {
-      material.transparent = true
-      material.opacity = 0.35
-      material.depthWrite = false
-    }
-  }
   return grid
 }

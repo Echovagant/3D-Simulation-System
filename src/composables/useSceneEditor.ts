@@ -28,6 +28,7 @@ import {
   SCENE_PRESENTATION,
 } from '../config/scenePresentation'
 import { boundsFromPoints, fitCameraToContent } from '../config/sceneFraming'
+import { createGroundMaterial } from '../utils/groundMaterial'
 import { normalizeSceneCamera } from '../utils/sceneCamera'
 import { buildModelCollisionGeometry } from '../utils/modelCollision'
 import type {
@@ -187,7 +188,8 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   let controls: OrbitControls | null = null
   let groundMesh: THREE.Mesh | null = null
   let groundRigidBody: RigidBody | null = null
-  let gridHelper: THREE.GridHelper | null = null
+  let gridHelper: THREE.Object3D | null = null
+  let groundTextures: THREE.Texture[] = []
   let sunLight: THREE.DirectionalLight | null = null
   // 环境与灯光面板要实时改的灯：主光之外的几盏在这里留引用
   let ambientLight: THREE.AmbientLight | null = null
@@ -469,6 +471,10 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       ;(groundMesh.material as THREE.Material).dispose()
       groundMesh = null
     }
+    if (groundTextures.length > 0) {
+      groundTextures.forEach((texture) => texture.dispose())
+      groundTextures = []
+    }
     if (groundRigidBody) {
       physicsWorld.removeRigidBody(groundRigidBody)
       groundRigidBody = null
@@ -476,11 +482,10 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
     // 创建地面网格
     const groundGeometry = new THREE.PlaneGeometry(size, size)
-    const groundMaterial = new THREE.MeshStandardMaterial({
-      color: SCENE_PRESENTATION.groundColor,
-      roughness: SCENE_PRESENTATION.groundRoughness,
-      metalness: 0,
-    })
+    // 程序化 PBR 地面：颜色斑驳 + 粗糙度 + 凹凸；比纯色更接近真实地面
+    const groundSet = createGroundMaterial(size)
+    const groundMaterial = groundSet.material
+    groundTextures = groundSet.textures
 
     groundMesh = new THREE.Mesh(groundGeometry, groundMaterial)
     groundMesh.name = 'Ground'
@@ -516,8 +521,10 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
     if (gridHelper) {
       scene.remove(gridHelper)
-      gridHelper.geometry.dispose()
-      ;(gridHelper.material as THREE.Material).dispose()
+      const mesh = gridHelper as THREE.Mesh
+      mesh.geometry?.dispose()
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      materials.forEach((material) => material?.dispose())
       gridHelper = null
     }
     // 重建网格（同时保证网格与地面同尺寸）
@@ -1644,8 +1651,10 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       groundMesh = null
     }
     if (gridHelper) {
-      gridHelper.geometry.dispose()
-      ;(gridHelper.material as THREE.Material).dispose()
+      const mesh = gridHelper as THREE.Mesh
+      mesh.geometry?.dispose()
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      materials.forEach((material) => material?.dispose())
       gridHelper = null
     }
     sunLight = null
