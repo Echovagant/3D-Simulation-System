@@ -74,9 +74,7 @@ def list_keys(
             provider_id=provider.id,
             configured=provider.id in rows,
             updated_at=rows[provider.id].updated_at if provider.id in rows else None,
-            worker_locked=(
-                provider.id in rows and rows[provider.id].kdf == key_vault.KDF_ARGON2ID
-            ),
+            worker_locked=(provider.id in rows and rows[provider.id].kdf == key_vault.KDF_ARGON2ID),
         )
         for provider in llm_proxy.PROVIDERS
     ]

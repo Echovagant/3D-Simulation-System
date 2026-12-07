@@ -839,6 +839,8 @@ class GymEvaluationRun(ApiModel):
     session_id: str | None = None
     # 未开始或中途停止（软取消）
     canceled: bool | None = None
+    # 提前停止的原因（stall = 连续 stallLimit 步无进展）；跑满或自然结束的 run 为 None
+    stop_reason: str | None = None
 
 
 class GymEvaluationPolicySummary(ApiModel):

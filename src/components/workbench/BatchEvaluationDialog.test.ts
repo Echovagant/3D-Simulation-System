@@ -330,6 +330,44 @@ describe('BatchEvaluationDialog', () => {
     wrapper.unmount()
   })
 
+  it('停损可配置：编辑器里设目标半径与无进展停止，结果里显示提前停', async () => {
+    installOnlineFetch()
+    const pinia = createPinia()
+    seedSuite(pinia)
+    const evaluation = useGymEvaluationStore()
+    evaluation.lastResults = [
+      {
+        taskId: 'task-1',
+        taskName: '任务 1',
+        policyId: 'constant',
+        success: false,
+        steps: 2,
+        totalReward: 0,
+        wallClockMs: 10,
+        finalDistance: 4.9,
+        error: null,
+        stopReason: 'stall',
+      },
+    ]
+    evaluation.lastSummary = summarizeGymEvalResults(evaluation.lastResults, ['constant'])
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="stop-reason"]').text()).toBe('提前停：连续无进展')
+
+    // 编辑器里配停损：目标半径 2.5 m、连续 4 步无进展就停
+    await wrapper.find('.bev-task-actions .bev-mini-btn').trigger('click')
+    await wrapper.find('[data-test="goal-radius"]').setValue(2.5)
+    await wrapper.find('[data-test="stall-limit"]').setValue(4)
+    await wrapper.find('.bev-task-editor .bev-primary-btn').trigger('click')
+
+    const task = evaluation.currentSuite?.tasks[0]
+    expect(task?.goalRadius).toBe(2.5)
+    expect(task?.stallLimit).toBe(4)
+    wrapper.unmount()
+  })
+
   it('在视口里回放：选中这次 run 的会话并关掉弹窗（会话销毁也能画）', async () => {
     installOnlineFetch()
     const pinia = createPinia()

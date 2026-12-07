@@ -43,6 +43,10 @@ export interface GymTask {
   target: { x: number; z: number }
   maxSteps: number
   params?: Record<string, unknown>
+  /** 停损：目标半径（米）；不给就用后端全局 GOAL_RADIUS */
+  goalRadius?: number
+  /** 停损：连续多少步没有进展就提前停止；0 / 不给 = 不启用，跑满 maxSteps */
+  stallLimit?: number
 }
 
 /** 新建任务时的输入：id 由 store 生成 */
@@ -83,6 +87,8 @@ export interface GymEvalRunResult {
   degradedAtStep?: number | null
   /** 软取消（未开始或中途停止） */
   canceled?: boolean
+  /** 提前停止的原因（stall = 连续 stallLimit 步无进展）；跑满或自然结束的 run 没有 */
+  stopReason?: string | null
   /**
    * 这次运行用的 Gym 会话 id。会话跑完即销毁，审计行留在后端：
    * 凭它拉 /logs 能回看逐步轨迹（旧结果没有这一项）。
@@ -188,6 +194,15 @@ const sanitizeTask = (raw: unknown): GymTask | null => {
     },
     maxSteps: clampInt(raw.maxSteps, 1, 10000, 300),
     ...(params ? { params } : {}),
+    // 停损可配置：目标半径 > 0 才生效；stallLimit > 0 才启用（0 = 跑满 maxSteps）
+    ...(typeof raw.goalRadius === 'number' && Number.isFinite(raw.goalRadius) && raw.goalRadius > 0
+      ? { goalRadius: raw.goalRadius }
+      : {}),
+    ...(typeof raw.stallLimit === 'number' &&
+    Number.isFinite(raw.stallLimit) &&
+    raw.stallLimit > 0
+      ? { stallLimit: Math.round(raw.stallLimit) }
+      : {}),
   }
 }
 
@@ -265,6 +280,10 @@ const sanitizeResult = (raw: unknown): GymEvalRunResult | null => {
     finalDistance,
     ...llmMetrics,
     ...(raw.canceled === true ? { canceled: true } : {}),
+    // 停损提前停止的原因（stall = 连续无进展）；只认非空字符串
+    ...(typeof raw.stopReason === 'string' && raw.stopReason
+      ? { stopReason: raw.stopReason }
+      : {}),
     // 这次 run 的会话 id：会话已销毁、审计行还在，凭它回看逐步轨迹；只认非空字符串
     ...(typeof raw.sessionId === 'string' && raw.sessionId.trim()
       ? { sessionId: raw.sessionId.trim() }

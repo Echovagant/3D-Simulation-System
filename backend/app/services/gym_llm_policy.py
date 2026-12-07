@@ -354,9 +354,7 @@ async def propose_force_action(
         return ProposalResult(
             ok=False,
             error=f"LLM 调用异常：{message}",
-            failure=llm_failures.reason(
-                llm_failures.FailureKind.NETWORK_OTHER, message=message
-            ),
+            failure=llm_failures.reason(llm_failures.FailureKind.NETWORK_OTHER, message=message),
         )
 
     if not result.content:
@@ -616,9 +614,7 @@ async def decide_llm_force(
         failure_reason = (
             dict(proposal.failure)
             if proposal.failure is not None
-            else llm_failures.reason(
-                llm_failures.FailureKind.NETWORK_OTHER, message=proposal.error
-            )
+            else llm_failures.reason(llm_failures.FailureKind.NETWORK_OTHER, message=proposal.error)
         )
         # 冷却期属于「现在就没法问」，立刻降级；后端没有冷却机制，这条分支留给移植口径
         cooldown = "冷却" in (proposal.error or "")

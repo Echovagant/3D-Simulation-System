@@ -143,6 +143,26 @@
                   步数上限
                   <input v-model.number="taskDraft.maxSteps" type="number" min="1" max="10000" />
                 </label>
+                <label class="bev-field">
+                  目标半径（米，0 = 默认）
+                  <input
+                    v-model.number="taskDraft.goalRadius"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    data-test="goal-radius"
+                  />
+                </label>
+                <label class="bev-field">
+                  无进展停止（步，0 = 不停）
+                  <input
+                    v-model.number="taskDraft.stallLimit"
+                    type="number"
+                    min="0"
+                    step="1"
+                    data-test="stall-limit"
+                  />
+                </label>
               </div>
               <label class="bev-field">
                 物理参数 JSON（可留空；键值对由后端逐键校验）
@@ -517,7 +537,12 @@
                     </template>
                     <template v-else>—</template>
                   </td>
-                  <td class="bev-error-cell">{{ result.error ?? '—' }}</td>
+                  <td class="bev-error-cell">
+                    {{ result.error ?? '—' }}
+                    <span v-if="result.stopReason === 'stall'" class="bev-warn" data-test="stop-reason">
+                      提前停：连续无进展
+                    </span>
+                  </td>
                   <td class="bev-trail-cell">
                     <button
                       v-if="result.sessionId"
@@ -1181,6 +1206,10 @@ interface TaskDraft {
   targetZ: number
   maxSteps: number
   paramsJson: string
+  /** 停损：目标半径（0 = 用后端全局默认） */
+  goalRadius: number
+  /** 停损：连续多少步无进展就提前停止（0 = 不启用） */
+  stallLimit: number
 }
 
 const editingTaskId = ref('')
@@ -1191,6 +1220,8 @@ const taskDraft = reactive<TaskDraft>({
   targetZ: 0,
   maxSteps: 300,
   paramsJson: '',
+  goalRadius: 0,
+  stallLimit: 0,
 })
 
 const onCreateSuite = (): void => {
@@ -1257,6 +1288,8 @@ const startEdit = (task: GymTask): void => {
   taskDraft.targetZ = task.target.z
   taskDraft.maxSteps = task.maxSteps
   taskDraft.paramsJson = task.params ? JSON.stringify(task.params, null, 2) : ''
+  taskDraft.goalRadius = task.goalRadius ?? 0
+  taskDraft.stallLimit = task.stallLimit ?? 0
 }
 
 const cancelEdit = (): void => {
@@ -1309,6 +1342,9 @@ const saveEdit = (): void => {
     target: { x: targetX, z: targetZ },
     maxSteps,
     ...(params ? { params } : {}),
+    // 停损可配置：0 表示「用默认半径 / 不启用停损」，不写成后端看不懂的 0
+    ...(taskDraft.goalRadius > 0 ? { goalRadius: taskDraft.goalRadius } : {}),
+    ...(taskDraft.stallLimit > 0 ? { stallLimit: Math.round(taskDraft.stallLimit) } : {}),
   })
   if (ok) cancelEdit()
 }

@@ -184,6 +184,13 @@ async def _run_one(
     task_id = str(task.get("id", ""))
     task_name = str(task.get("name", "未命名任务"))
     max_steps = int(task.get("maxSteps") or 300)
+    # 停损可配置：目标半径（默认与全局 GOAL_RADIUS 一致）与
+    # 「连续多少步没有进展就提前停止」（0 = 不启用，跑满 maxSteps）
+    goal_radius = float(task.get("goalRadius") or GOAL_RADIUS)
+    stall_limit = int(task.get("stallLimit") or 0)
+    best_distance = math.inf
+    stale_steps = 0
+    stop_reason: str | None = None
     target = task.get("target") or {}
     target_x = float(target.get("x", 0.0))
     target_z = float(target.get("z", 0.0))
@@ -229,13 +236,16 @@ async def _run_one(
             terminated = bool(session.terminated)
             truncated = bool(session.truncated)
             final_distance = float(observation.get("distance", math.inf))
+            # 停损的基线就是开局距离：从第一步起，「没有更小」就算无进展，
+            # 而不是先把第一步白送成「有进展」
+            best_distance = final_distance
             invoke = _make_invoke(owner_token, llm_config) if policy == "llm" else None
 
             while (
                 not terminated
                 and not truncated
                 and steps < max_steps
-                and final_distance > GOAL_RADIUS
+                and final_distance > goal_radius
             ):
                 if evals.job_is_canceled(job_id):
                     canceled = True
@@ -293,7 +303,18 @@ async def _run_one(
                 terminated = bool(stepped.get("terminated", False))
                 truncated = bool(stepped.get("truncated", False))
 
-            success = error is None and final_distance <= GOAL_RADIUS
+                # 停损：距离没有比历史最小值再小 1mm 就算没有进展，
+                # 连续 stallLimit 步无进展就提前停，不拿 maxSteps 硬耗
+                if final_distance < best_distance - 1e-3:
+                    best_distance = final_distance
+                    stale_steps = 0
+                else:
+                    stale_steps += 1
+                if stall_limit > 0 and stale_steps >= stall_limit:
+                    stop_reason = "stall"
+                    break
+
+            success = error is None and final_distance <= goal_radius
     except ApiError as exc:
         error = exc.message
     except Exception as exc:  # noqa: BLE001 —— 单条 run 的失败只记在这一行
@@ -321,6 +342,8 @@ async def _run_one(
         "wallClockMs": int((time.perf_counter() - started) * 1000),
         "finalDistance": final_distance if math.isfinite(final_distance) else None,
         "error": error,
+        # 提前停止的原因（stall = 连续无进展）；跑满或自然结束的 run 为 None
+        "stopReason": stop_reason,
         # 会话在 finally 里已经销毁，但审计行还在：凭这个 id 能回看这一 run 的逐步轨迹
         "sessionId": session_id or None,
     }
