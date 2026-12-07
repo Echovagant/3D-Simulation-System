@@ -6,7 +6,14 @@
     </div>
     <div class="app-container">
       <!-- 侧边导航 -->
-      <aside class="shell" v-show="showNavigate()" :class="{ show: sidebarShow }">
+      <aside
+        class="shell"
+        v-show="showNavigate()"
+        :class="{ show: sidebarShow, 'nav-expanded': navExpanded }"
+        :aria-expanded="navExpanded"
+        @pointerenter="handleNavEnter"
+        @pointerleave="handleNavLeave"
+      >
         <div class="sidebar-content">
           <!-- 导航Logo区域 -->
           <ul class="nav-list">
@@ -121,6 +128,42 @@ const $route = useRoute()
 const activeNavKey = ref('overview')
 // 新增：移动端侧边栏显示控制
 const sidebarShow = ref(false)
+
+/**
+ * 桌面端抽屉导航：默认收起为 68px 窄轨；鼠标进入窄轨或已展开的抽屉后展开，
+ * 移出后自动收起。
+ *
+ * 展开/收起都有短暂的意图确认：划过窄轨不误触展开，离开抽屉后也不立刻收回，
+ * 避免鼠标在导航项之间移动时反复开合。主内容区的 margin 与抽屉宽度同源过渡。
+ */
+const navExpanded = ref(false)
+let navExpandTimer: ReturnType<typeof setTimeout> | null = null
+let navCollapseTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearNavTimer = (timer: ReturnType<typeof setTimeout> | null): null => {
+  if (timer !== null) clearTimeout(timer)
+  return null
+}
+
+const handleNavEnter = (): void => {
+  navCollapseTimer = clearNavTimer(navCollapseTimer)
+  if (navExpanded.value || navExpandTimer !== null) return
+  // 90ms 的进入确认：快速划过窄轨不展开，避免误触
+  navExpandTimer = setTimeout(() => {
+    navExpanded.value = true
+    navExpandTimer = null
+  }, 90)
+}
+
+const handleNavLeave = (): void => {
+  navExpandTimer = clearNavTimer(navExpandTimer)
+  if (!navExpanded.value || navCollapseTimer !== null) return
+  // 200ms 的离开缓冲：鼠标短暂移出（去点相邻区域）不立刻收起
+  navCollapseTimer = setTimeout(() => {
+    navExpanded.value = false
+    navCollapseTimer = null
+  }, 200)
+}
 
 // 原有导航显示逻辑保留。注意：'/home'、'/ai_star'、'/ai-2' 是历史遗留路径，
 // 当前路由表里已经没有对应页面——这个判断实际恒为真，导航始终显示。
@@ -338,6 +381,8 @@ onMounted(() => {
 // 组件卸载时移除监听，避免内存泄漏
 onUnmounted(() => {
   cancelRapierWarmup?.()
+  navExpandTimer = clearNavTimer(navExpandTimer)
+  navCollapseTimer = clearNavTimer(navCollapseTimer)
   window.removeEventListener('resize', checkIsMobile)
   disposeBackground()
   // 移除点击事件监听

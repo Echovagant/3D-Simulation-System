@@ -162,7 +162,7 @@ const mountLab = async (): Promise<VueWrapper> => {
   setActivePinia(createPinia())
   const wrapper = mount(SimulationLab)
   wrappers.push(wrapper)
-  await waitUntil(() => readObjectCount(wrapper) === 2)
+  await waitUntil(() => readObjectCount(wrapper) === 3)
   // onMounted 里还有一次物理世界重建，等它跑完再动手
   await settle()
   return wrapper
@@ -374,7 +374,7 @@ describe('仿真实验室 —— 实验配置的存取', () => {
     const wrapper = await mountLab()
 
     // 页面照常起来：演示场景在、参数是默认值
-    expect(readObjectCount(wrapper)).toBe(2)
+    expect(readObjectCount(wrapper)).toBe(3)
     expect((numberInputs(wrapper)[0].element as HTMLInputElement).value).toBe('-9.8')
     expect((wrapper.find('.speed-control input').element as HTMLInputElement).value).toBe('1')
     expect(warnSpy).toHaveBeenCalledWith(
@@ -523,8 +523,9 @@ describe('仿真实验室 —— 数据导出', () => {
     expect(typeof frame.time).toBe('number')
     expect(frame.time).toBeGreaterThan(0)
     expect(Array.isArray(frame.objects)).toBe(true)
-    // 按 UTF-16 码元排序：球(U+7403) 在 立(U+7ACB) 之前
+    // 按 UTF-16 码元排序：圆(U+5706) < 球(U+7403) < 立(U+7ACB)
     expect(frame.objects.map((object: { name: string }) => object.name).sort()).toEqual([
+      '演示圆柱',
       '演示球体',
       '演示立方体',
     ])
@@ -578,7 +579,7 @@ describe('仿真实验室 —— 仿真控制', () => {
 
   it('切换预设会用预设里的物体替换演示场景', async () => {
     const wrapper = await mountLab()
-    expect(readObjectCount(wrapper)).toBe(2)
+    expect(readObjectCount(wrapper)).toBe(3)
 
     const presetSelect = wrapper.findAll('.preset-selector select')[0]
     ;(presetSelect.element as HTMLSelectElement).value = 'newtons-cradle'
@@ -599,11 +600,11 @@ describe('仿真实验室 —— 仿真控制', () => {
 
     await wrapper.find('button[title="重置仿真"]').trigger('click')
     await waitUntil(
-      () => readStatusValue(wrapper, '仿真时间') === '0.00s' && readObjectCount(wrapper) === 2,
+      () => readStatusValue(wrapper, '仿真时间') === '0.00s' && readObjectCount(wrapper) === 3,
     )
 
     expect(readStatusValue(wrapper, '仿真时间')).toBe('0.00s')
-    expect(readObjectCount(wrapper)).toBe(2)
+    expect(readObjectCount(wrapper)).toBe(3)
   })
 
   it('FPS 在采样窗口攒满前保持 0，攒满后显示平均帧率', async () => {
@@ -691,7 +692,7 @@ describe('仿真实验室 —— 接收场景编辑器的交接场景', () => {
 
     await waitUntil(() => wrapper.find('.message-toast').text().includes('场地已切换为 60 × 60'))
     expect((select.element as HTMLSelectElement).value).toBe('60')
-    expect(readObjectCount(wrapper)).toBe(2)
+    expect(readObjectCount(wrapper)).toBe(3)
   })
 
   it('交接场景里的 ramp 不再降级：按楔形加载并参与仿真', async () => {
@@ -824,7 +825,7 @@ describe('仿真实验室 —— 运行记录', () => {
       name: '演示场景',
       source: { kind: 'scene', id: '', name: '演示场景' },
       config: { gravity: -9.8, friction: 0.1, restitution: 0.5, simulationSpeed: 1 },
-      objectCount: 2,
+      objectCount: 3,
       simulationTime: 0,
       recordedFrames: 0,
     })
@@ -922,7 +923,7 @@ describe('仿真实验室 —— 点击施力', () => {
     expect(wrapper.find('.message-toast').text()).toBe('已施加 3 N·s（第 1 次）')
     expect(wrapper.find('.impulse-count').text()).toContain('已施加 1 次')
     expect(wrapper.find('.selected-object-info').text()).toContain('演示立方体')
-    expect(readObjectCount(wrapper)).toBe(2)
+    expect(readObjectCount(wrapper)).toBe(3)
   })
 
   it('力度切到「重」时冲量为 6 N·s；关闭开关后点击不再累加', async () => {

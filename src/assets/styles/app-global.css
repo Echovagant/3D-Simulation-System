@@ -15,7 +15,7 @@
 .app {
   min-height: 100vh;
   overflow-x: hidden;
-  font-family: 'Microsoft YaHei', 'Arial', sans-serif;
+  font-family: var(--font-sans);
   color: var(--text-1);
 }
 
@@ -61,6 +61,19 @@
   --glass-blur: 24px;
 }
 
+/* 代码 / 键位 / 参数值统一走等宽字体 token；数字用等宽数字，表格不跳动 */
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums,
+.dd-num {
+  font-variant-numeric: tabular-nums;
+}
+
 /* ======================================
    深色导航轨：窄轨只出图标，hover 展开文字
 ====================================== */
@@ -95,9 +108,28 @@
   }
 }
 
-/* hover 展开：宽度按最长一行文字（「3D仿真系统」logo 行）留量 */
-.shell:hover {
+/* 抽屉展开：由 App.vue 的 navExpanded 状态驱动（带进入/离开缓冲），
+   不再直接用 :hover，避免划过误触与反复开合。 */
+.shell.nav-expanded {
   width: 200px;
+}
+
+/* 收起时文字隐藏但保留布局：展开时文字平滑出现，不把图标挤出窄轨 */
+.nav-link .text {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-4px);
+  transition:
+    color 0.25s ease,
+    opacity 0.2s ease,
+    transform 0.25s ease,
+    visibility 0.2s;
+}
+
+.shell.nav-expanded .nav-link .text {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(0);
 }
 
 .nav-list {
@@ -207,8 +239,8 @@
   transition: margin-left 0.35s ease;
 }
 
-/* 侧边轨 hover 展开时，主内容区跟随让位 */
-.shell:hover + .main-container {
+/* 抽屉展开时，主内容区跟随让位；与抽屉宽度同一过渡曲线，避免跳动 */
+.shell.nav-expanded + .main-container {
   margin-left: 200px;
 }
 
@@ -221,7 +253,8 @@
    */
   --page-content-block: 60px;
   min-height: 100vh;
-  padding: 30px;
+  /* 壳层统一给内容区内边距；页面根容器不再各自叠加一层 padding */
+  padding: var(--page-gutter);
   max-width: 1400px;
   margin: 0 auto;
   width: 100%;
@@ -296,7 +329,7 @@
     margin-left: 0;
   }
 
-  .shell:hover + .main-container {
+  .shell.nav-expanded + .main-container {
     margin-left: 0;
   }
 
@@ -308,7 +341,8 @@
     width: 40px;
     height: 40px;
     background: var(--accent-strong);
-    color: #ffffff;
+    /* 黄底上用深色字：白字对 #ffd400 只有约 1.43:1，改成 accent-on 后为 12.12:1 */
+    color: var(--accent-on);
     border: none;
     border-radius: var(--radius-md);
     display: flex;

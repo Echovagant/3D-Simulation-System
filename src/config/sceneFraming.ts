@@ -44,3 +44,65 @@ export const arenaFraming: SceneFraming = {
   fov: 50,
   target: { x: 0, y: 0, z: 0 },
 }
+/** 内容包围球：中心与半径，用于按内容取景 */
+export interface ContentBounds {
+  center: { x: number; y: number; z: number }
+  radius: number
+}
+
+/** 从一组位置点算包围球；没有点或半径为 0 时返回 null（调用方用默认机位） */
+export const boundsFromPoints = (
+  points: Array<{ x: number; y?: number; z: number }>,
+): ContentBounds | null => {
+  if (points.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (const point of points) {
+    const y = point.y ?? 0
+    minX = Math.min(minX, point.x)
+    maxX = Math.max(maxX, point.x)
+    minY = Math.min(minY, y)
+    maxY = Math.max(maxY, y)
+    minZ = Math.min(minZ, point.z)
+    maxZ = Math.max(maxZ, point.z)
+  }
+  const radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2
+  if (!Number.isFinite(radius) || radius <= 0) return null
+  return {
+    center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2, z: (minZ + maxZ) / 2 },
+    radius,
+  }
+}
+
+/**
+ * 按内容取景：让关键内容在默认画面里占够比例，而不是「小物体 + 大片空地」。
+ *
+ * 没有内容（或内容退化成一个点）时返回调用方给的默认机位；方向默认与编辑器一致
+ * （斜 45° 俯视），可覆盖。返回的 target 与 position 仍是一组配套参数，
+ * 调用方必须同时用于相机 lookAt 与 OrbitControls.target。
+ */
+export const fitCameraToContent = (
+  bounds: ContentBounds | null,
+  fallback: SceneFraming,
+  options?: { padding?: number; direction?: { x: number; y: number; z: number } },
+): SceneFraming => {
+  if (!bounds) return fallback
+  const padding = options?.padding ?? 1.35
+  const direction = options?.direction ?? { x: 1, y: 0.78, z: 1 }
+  const length = Math.hypot(direction.x, direction.y, direction.z) || 1
+  const unit = { x: direction.x / length, y: direction.y / length, z: direction.z / length }
+  const distance = (bounds.radius * padding) / Math.tan((fallback.fov * Math.PI) / 360)
+  return {
+    fov: fallback.fov,
+    target: { ...bounds.center },
+    position: {
+      x: bounds.center.x + unit.x * distance,
+      y: bounds.center.y + unit.y * distance,
+      z: bounds.center.z + unit.z * distance,
+    },
+  }
+}

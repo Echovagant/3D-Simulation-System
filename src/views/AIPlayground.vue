@@ -24,7 +24,7 @@
       </template>
     </PageHeader>
 
-    <!-- 主内容区域：24 栏栅格，左 5 / 中 14 / 右 5 -->
+    <!-- 主内容区域：24 栏栅格，左 4 / 中 16 / 右 4（3D 视图是主角，宽度优先给它） -->
     <div class="ai-layout">
       <!-- 左侧面板 -->
       <div class="ai-col-side ai-col-left">
@@ -57,21 +57,28 @@
               text="碰撞与运动由 Rapier 刚体引擎求解：智能体与障碍物都是真实刚体（有质量、摩擦与弹性），撞上障碍会被挡下并沿箱体滑开；感知数据（视野内障碍数、最近距离）直接来自引擎的形状查询。默认不调用任何外部模型；自行填入 API Key 后，右侧 LLM 面板可开启决策与旁路解释。"
               label="物理与感知说明"
             />
+            <template #actions>
+              <!-- 操作提示默认收起，避免遮挡实时画面；H 键与这个按钮同效 -->
+              <button
+                type="button"
+                class="ai-hint-toggle"
+                :aria-expanded="hintVisible"
+                @click="hintVisible = !hintVisible"
+              >
+                {{ hintVisible ? '收起提示（H）' : '操作提示（H）' }}
+              </button>
+            </template>
           </PanelHeader>
         </div>
 
         <div ref="viewportRef" class="ai-viewport">
-          <!-- 加载状态 -->
-          <div v-if="isLoading" class="ai-loading">
-            <div class="ai-loading-inner">
-              <div class="ai-spinner"></div>
-              <p class="ai-loading-title">加载3D环境...</p>
-              <p class="ai-loading-sub">正在初始化3D场景与智能体</p>
-              <div class="ai-progress">
-                <div class="ai-progress-bar"></div>
-              </div>
-            </div>
-          </div>
+          <!-- 加载 / 错误统一走共享状态层：失败不再只写控制台 -->
+          <ViewportState
+            :loading="isLoading"
+            :error="initError"
+            loading-text="正在初始化 3D 场景与智能体"
+            :retry="retryInitialize"
+          />
 
           <!-- 操作提示卡片：H 键整体显隐（hintVisible，见 script） -->
           <div v-if="hintVisible" class="ai-hint">
@@ -178,6 +185,9 @@
 
 <script lang="ts" setup>
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
+import ViewportState from '@/components/common/ViewportState.vue'
+import { applyCinematicRenderer, applySceneAtmosphere } from '@/config/scenePresentation'
+import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
 import { useRouter } from 'vue-router'
 import * as THREE from 'three'
 import { useThree } from '@/composables/useThree'
@@ -201,9 +211,10 @@ import LlmPanel from '@/components/three/ai/LlmPanel.vue'
 // DOM引用
 const viewportRef = ref<HTMLDivElement | null>(null)
 const isLoading = ref(true)
-
-/** 提示层显隐：H 键切换——左下操作提示与右上键位图一起收起，默认展开 */
-const hintVisible = ref(true)
+/** 初始化失败的可见原因（不再只 console.error） */
+const initError = ref('')
+/** 提示层显隐：H 键或面板头按钮切换；默认收起，避免遮挡实时画面 */
+const hintVisible = ref(false)
 
 // 组合式函数实例（useThree 是模块级单例，这几个实例共享同一套 three 上下文）
 const three = useThree()
@@ -350,6 +361,9 @@ const initializeScene = async () => {
 
   try {
     three.initThree()
+    // 与编辑器/仿真/评测台同一套色彩管线与空间环境（背景渐变 + 按场地尺寸计算的雾）
+    if (three.renderer.value) applyCinematicRenderer(three.renderer.value)
+    if (three.scene.value) applySceneAtmosphere(three.scene.value, 60)
     // 相机瞄的点与轨道中心取**同一个** arenaFraming.target
     camera.setCameraPosition(
       DEFAULT_CAMERA_POSITION.x,
@@ -368,6 +382,21 @@ const initializeScene = async () => {
     )
     // 建出智能体与障碍物（场景对象由 useAI 持有）
     ai.syncScene()
+    // 按内容构图：让智能体与障碍物占够画面比例；没有内容时回退 arenaFraming
+    const contentPoints: Array<{ x: number; y: number; z: number }> = []
+    three.scene.value?.traverse((object) => {
+      if (object.name.startsWith('ai-agent-') || object.name.startsWith('ai-obstacle-')) {
+        contentPoints.push({ x: object.position.x, y: object.position.y, z: object.position.z })
+      }
+    })
+    const framing = fitCameraToContent(boundsFromPoints(contentPoints), arenaFraming)
+    camera.setCameraPosition(
+      framing.position.x,
+      framing.position.y,
+      framing.position.z,
+      framing.target,
+    )
+    controls.setTarget(framing.target.x, framing.target.y, framing.target.z)
     // 建物理世界：地面、围墙、智能体与障碍物的刚体。
     // ⚠️ 必须 await——Rapier 是按需加载的 WASM，没就绪之前刚体还不存在。
     await ai.initPhysics()
@@ -381,17 +410,28 @@ const initializeScene = async () => {
 
     startAnimationLoop()
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    initError.value = `初始化没有完成：${message}`
     console.error('[AIPlayground] 3D 场景初始化失败', error)
   } finally {
-    setTimeout(() => {
-      isLoading.value = false
-    }, 600)
+    // 不再固定多等 600ms：初始化结束就撤掉加载层；失败时由错误层接管
+    isLoading.value = false
   }
+}
+
+/** 初始化失败后重试：清掉错误再跑一遍，页面不需要刷新 */
+const retryInitialize = (): void => {
+  initError.value = ''
+  void initializeScene()
 }
 
 const startAnimationLoop = () => {
   const animate = () => {
     animationId = requestAnimationFrame(animate)
+    // 后台标签页不推进也不渲染：省 GPU，回来时不一次性补太多物理步
+    if (document.hidden) {
+      return
+    }
     const delta = Math.min(clock.getDelta(), 0.05)
 
     controls.updateControls()
@@ -539,14 +579,14 @@ onUnmounted(() => {
   scrollbar-color: rgba(255, 161, 23, 0.45) transparent;
 }
 
-/* 左栏：环境配置 + AI 控制器 */
+/* 左栏：环境配置 + AI 控制器（4 栏，把更多宽度让给 3D） */
 .ai-col-left {
-  grid-column: span 5;
+  grid-column: span 4;
 }
 
-/* 中间的 3D 视图：拿 14 栏——它是这页的主角 */
+/* 中间的 3D 视图：拿 16 栏——它是这页的主角 */
 .ai-col-center {
-  grid-column: span 14;
+  grid-column: span 16;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -554,7 +594,7 @@ onUnmounted(() => {
 
 /* 右栏：调试信息 + LLM 增强 */
 .ai-col-right {
-  grid-column: span 5;
+  grid-column: span 4;
 }
 
 /* 侧栏里的面板保持自身高度：侧栏滚动，面板不被压扁 */
@@ -643,6 +683,21 @@ onUnmounted(() => {
   height: 100%;
   border-radius: 9999px;
   background: var(--accent-2);
+}
+
+/* 操作提示开关：放在 3D 面板头，默认收起提示层，不遮挡实时画面 */
+.ai-hint-toggle {
+  padding: 0.25rem 0.65rem;
+  font-size: var(--text-xs);
+  color: var(--accent-2);
+  background: var(--accent-2-soft);
+  border: 1px solid rgba(255, 161, 23, 0.35);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ai-hint-toggle:hover {
+  background: rgba(255, 161, 23, 0.22);
 }
 
 /* 操作提示卡：按需显示（H 键切换），常驻噪音已去掉 */

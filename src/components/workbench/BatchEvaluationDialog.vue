@@ -1703,7 +1703,8 @@ onBeforeUnmount(() => {
 .bev-dialog-page {
   width: 100%;
   max-height: none;
-  min-height: 100vh;
+  /* 100% 而不是 100vh：AiLab 已经扣掉模块页签的高度，不能重复叠加 */
+  min-height: 100%;
   border: 0;
   border-radius: 0;
   box-shadow: none;

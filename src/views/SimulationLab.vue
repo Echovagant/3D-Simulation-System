@@ -516,6 +516,7 @@ import { usePhysics } from '@/composables/usePhysics'
 import { simulationConfig } from '@/config/simulation'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
+
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
 import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
@@ -568,6 +569,8 @@ let scene: THREE.Scene
 let camera: THREE.PerspectiveCamera
 let renderer: THREE.WebGLRenderer
 let animationId: number | null = null
+/** 暂停时是否需要重画：相机交互、resize、场景修改都会置位 */
+let needsRender = true
 let orbitControls: OrbitControls | null = null
 let raycaster: THREE.Raycaster
 let mouse: THREE.Vector2
@@ -978,10 +981,8 @@ const render = () => {
     return
   }
 
-  // 更新轨道控制器
-  if (orbitControls) {
-    orbitControls.update()
-  }
+  // 更新轨道控制器；update() 返回「这一帧视角是否真的变了」
+  const controlsChanged = orbitControls ? orbitControls.update() : false
 
   // 计算 FPS：固定帧数窗口的平均值（单帧耗时的倒数在快帧时会飙到 1000+）
   const now = performance.now()
@@ -1036,8 +1037,12 @@ const render = () => {
     physicsAccumulator.reset()
   }
 
-  // 渲染场景
-  renderer.render(scene, camera)
+  // 渲染场景：播放中、视角刚变过、或场景被改过才重画；
+  // 暂停且没有交互时不每帧空转渲染（省电，也不和后台任务抢 GPU）
+  if (isPlaying.value || controlsChanged || needsRender) {
+    renderer.render(scene, camera)
+    needsRender = false
+  }
 
   // 继续循环
   animationId = requestAnimationFrame(render)
@@ -1084,6 +1089,8 @@ const createPhysicsObject = (objData: {
 
   const mesh = new THREE.Mesh(geometry, material)
   mesh.name = objData.name
+  // 阴影管线既然开着，物体就要真的投影；地面在 usePhysics 里接收阴影
+  mesh.castShadow = true
   mesh.position.set(objData.position.x, objData.position.y, objData.position.z)
   if (objData.rotation) {
     mesh.rotation.set(objData.rotation.x, objData.rotation.y, objData.rotation.z)
@@ -1101,6 +1108,7 @@ const createPhysicsObject = (objData: {
 
   scene.add(mesh)
   sceneRevision.value += 1
+  needsRender = true
   return mesh
 }
 
@@ -1920,6 +1928,9 @@ const copyShareLink = async (): Promise<void> => {
 
 /** 默认演示场景（进入实验室时的初始内容） */
 const createDemoScene = () => {
+  // 默认演示改成「堆叠与碰撞」：一组不同形状、不同弹性的物体从同一高度落下，
+  // 一眼能看出重力、弹性与碰撞的差别，而不是两个孤立的物体悬在空中。
+  // 演示立方体仍在 (0,3,0)，与既有交互测试的坐标基准保持一致。
   const demoObjects = [
     {
       type: 'box' as const,
@@ -1933,11 +1944,20 @@ const createDemoScene = () => {
     {
       type: 'sphere' as const,
       name: '演示球体',
-      position: { x: 2, y: 3, z: 0 },
+      position: { x: 2, y: 4.4, z: 0 },
       rotation: { x: 0, y: 0, z: 0 },
       scale: { x: 1, y: 1, z: 1 },
       physics: { type: 'dynamic' as const, mass: 1, friction: 0.3, restitution: 0.7 },
       color: 0xe74c3c,
+    },
+    {
+      type: 'cylinder' as const,
+      name: '演示圆柱',
+      position: { x: -1.2, y: 5.6, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      physics: { type: 'dynamic' as const, mass: 1, friction: 0.3, restitution: 0.4 },
+      color: 0x95a5a6,
     },
   ]
 
@@ -2330,6 +2350,7 @@ const handleResize = () => {
   // 本页渲染循环仅在仿真运行时跑：resize 清空 drawing buffer 后，
   // 静态状态必须立即补一帧渲染，否则画布黑屏直到下次仿真启动。
   sceneEditorStore.renderState.needsUpdate = true
+  needsRender = true
 }
 
 // resize 监听注册在 setup 顶层（不是 onMounted 里），卸载时在 onUnmounted 里成对摘除

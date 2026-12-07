@@ -1355,7 +1355,8 @@ const modelMeta = (model: Model): string =>
   width: 100%;
   max-width: 1400px;
   margin: 0 auto;
-  padding: 20px;
+  /* 壳层 .page-content 已统一提供 --page-gutter，这里不再叠加 20px */
+  padding: 0;
 }
 
 /* 反馈条与下方区块的统一间距（AppNotice 由共享组件管外观） */

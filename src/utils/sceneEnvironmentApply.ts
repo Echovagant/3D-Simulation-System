@@ -110,13 +110,17 @@ export const applySceneEnvironmentToThree = (
   const sky = getSkyGradientTexture(environment.skyTop, environment.skyBottom)
   scene.background = sky ?? new THREE.Color(environment.background)
 
+  // 雾距按当前场地边长换算（20m 实验室不再沿用 40m 的 36/104）；
+  // 文档里显式写过的 fogNear/fogFar 才保留
+  const fogNear = typeof raw?.fogNear === 'number' ? raw.fogNear : worldSize * 0.9
+  const fogFar = typeof raw?.fogFar === 'number' ? raw.fogFar : worldSize * 2.6
   if (environment.fogEnabled) {
     if (scene.fog instanceof THREE.Fog) {
       scene.fog.color.set(environment.fogColor)
-      scene.fog.near = environment.fogNear
-      scene.fog.far = environment.fogFar
+      scene.fog.near = fogNear
+      scene.fog.far = fogFar
     } else {
-      scene.fog = new THREE.Fog(environment.fogColor, environment.fogNear, environment.fogFar)
+      scene.fog = new THREE.Fog(environment.fogColor, fogNear, fogFar)
     }
   } else {
     scene.fog = null

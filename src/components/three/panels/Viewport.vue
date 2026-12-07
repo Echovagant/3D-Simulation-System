@@ -1083,6 +1083,13 @@ watch(
   transition: background-color 0.5s ease; /* 添加过渡效果 */
 }
 
+/* 窄屏（编辑器上下布局）：父容器固定 420px，子视口不再强制 500px，否则溢出 */
+@media (max-width: 992px) {
+  .viewport-container {
+    min-height: 0;
+  }
+}
+
 /* 变换工具条：贴在视口左上角，只拦截自己的点击 */
 .viewport-mode-toolbar {
   position: absolute;

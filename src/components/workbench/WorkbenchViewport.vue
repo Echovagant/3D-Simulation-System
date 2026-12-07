@@ -44,6 +44,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
+import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
+import { SCENE_PRESENTATION, applySceneAtmosphere } from '@/config/scenePresentation'
 import type { GymObservation } from '@/services/api/gymWorkbench'
 import type { TrailPoint } from '@/services/gym/stepTrace'
 import type { ViewportHud } from '@/stores/gymWorkbenchStore'
@@ -94,6 +96,11 @@ let resizeFrame = 0
 let resizeObserver: ResizeObserver | null = null
 let lastWidth = 0
 let lastHeight = 0
+// 按 uuid 复用 Mesh：轮询/回看时只更新位置与状态，不每次 dispose 重建整组
+const objectMeshes = new Map<string, THREE.Mesh>()
+const targetMeshes = new Map<string, THREE.Mesh>()
+/** 只在第一次拿到内容时自动构图；之后用户自己调过的视角不再被覆盖 */
+let hasFramedContent = false
 
 /** 清掉一个 Group 下所有 Mesh 的几何与材质，避免每次观测更新漏显存 */
 const disposeGroup = (group: THREE.Group | null): void => {
@@ -127,14 +134,14 @@ const makeObjectMesh = (item: ViewportModel['objects'][number]): THREE.Mesh => {
   const material = new THREE.MeshStandardMaterial({
     color: item.isAgent ? 0xf5b942 : 0x7d8b9c,
     emissive: item.isAgent ? 0x5a3c00 : 0x000000,
-    roughness: 0.55,
-    metalness: 0.1,
+    roughness: SCENE_PRESENTATION.materialRoughness,
+    metalness: SCENE_PRESENTATION.materialMetalness,
     transparent: item.done,
     opacity: item.done ? 0.35 : 1,
   })
   const mesh = new THREE.Mesh(geometry, material)
   mesh.position.set(item.position.x, item.position.y, item.position.z)
-  mesh.userData.uuid = item.uuid
+  mesh.userData = { uuid: item.uuid, kind: item.kind, scale: { ...item.scale } }
   return mesh
 }
 
@@ -152,13 +159,88 @@ const makeTargetRing = (target: ViewportModel['targets'][number]): THREE.Mesh =>
   return ring
 }
 
-/** 按最新模型重建两组 Mesh（相机/控制器不动） */
+/**
+ * 按最新模型增量更新两组 Mesh（相机/控制器不动）。
+ *
+ * 同一个 uuid 的物体只更新位置与完成态；几何类型或尺寸变了才重建那一条；
+ * 观测里不再存在的物体才删除。轮询与回看都不再整组重建。
+ */
 const rebuildModel = (): void => {
   if (!objectGroup || !targetGroup) return
-  disposeGroup(objectGroup)
-  disposeGroup(targetGroup)
-  for (const item of model.value.objects) objectGroup.add(makeObjectMesh(item))
-  for (const target of model.value.targets) targetGroup.add(makeTargetRing(target))
+  const seenObjects = new Set<string>()
+  for (const item of model.value.objects) {
+    seenObjects.add(item.uuid)
+    const existing = objectMeshes.get(item.uuid)
+    const sameShape =
+      existing &&
+      existing.userData.kind === item.kind &&
+      JSON.stringify(existing.userData.scale) === JSON.stringify(item.scale)
+    if (existing && sameShape) {
+      existing.position.set(item.position.x, item.position.y, item.position.z)
+      const material = existing.material as THREE.MeshStandardMaterial
+      if (material.transparent !== item.done) {
+        material.transparent = item.done
+        material.needsUpdate = true
+      }
+      material.opacity = item.done ? 0.35 : 1
+      continue
+    }
+    if (existing) {
+      objectGroup.remove(existing)
+      existing.geometry.dispose()
+      ;(existing.material as THREE.Material).dispose()
+    }
+    const mesh = makeObjectMesh(item)
+    objectMeshes.set(item.uuid, mesh)
+    objectGroup.add(mesh)
+  }
+  for (const [uuid, mesh] of objectMeshes) {
+    if (!seenObjects.has(uuid)) {
+      objectGroup.remove(mesh)
+      mesh.geometry.dispose()
+      ;(mesh.material as THREE.Material).dispose()
+      objectMeshes.delete(uuid)
+    }
+  }
+
+  const seenTargets = new Set<string>()
+  for (const target of model.value.targets) {
+    const key = `${target.x}:${target.z}`
+    seenTargets.add(key)
+    const existing = targetMeshes.get(key)
+    if (existing) {
+      ;(existing.material as THREE.MeshBasicMaterial).color.set(target.done ? 0x34d399 : 0xf5b942)
+      continue
+    }
+    const ring = makeTargetRing(target)
+    targetMeshes.set(key, ring)
+    targetGroup.add(ring)
+  }
+  for (const [key, mesh] of targetMeshes) {
+    if (!seenTargets.has(key)) {
+      targetGroup.remove(mesh)
+      mesh.geometry.dispose()
+      ;(mesh.material as THREE.Material).dispose()
+      targetMeshes.delete(key)
+    }
+  }
+
+  // 第一次拿到内容时按内容构图（物体不再显得又小又偏）；
+  // 之后回看/轮询只更新物体，用户调过的视角不被覆盖
+  if (!hasFramedContent && model.value.objects.length > 0 && camera && controls) {
+    const framing = fitCameraToContent(
+      boundsFromPoints(model.value.objects.map((item) => item.position)),
+      {
+        position: { x: 7, y: 7, z: 9 },
+        fov: 50,
+        target: { x: 0, y: 0.6, z: 0 },
+      },
+    )
+    camera.position.set(framing.position.x, framing.position.y, framing.position.z)
+    controls.target.set(framing.target.x, framing.target.y, framing.target.z)
+    controls.update()
+    hasFramedContent = true
+  }
 }
 
 const disposeTrail = (): void => {
@@ -241,10 +323,15 @@ const init = (): void => {
     powerPreference: RENDER_POWER_PREFERENCE,
   })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  // 与编辑器/仿真同一条色彩管线：ACES + sRGB，避免评测台画面比其它页面「灰一档」
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.12
   host.value.appendChild(canvas)
 
   threeScene = new THREE.Scene()
-  threeScene.background = new THREE.Color(0x12161c)
+  // 与编辑器/仿真/AI 同一套背景渐变与雾（按 24m 场地换算），不再是一块纯色背景
+  applySceneAtmosphere(threeScene, 24)
   camera = new THREE.PerspectiveCamera(50, 1, 0.1, 300)
   camera.position.set(7, 7, 9)
 
@@ -254,11 +341,44 @@ const init = (): void => {
   controls.target.set(0, 0.6, 0)
   controls.update()
 
-  threeScene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.1))
-  const directional = new THREE.DirectionalLight(0xffffff, 1.2)
-  directional.position.set(8, 12, 6)
+  // 与编辑器/仿真同一套 SCENE_PRESENTATION 灯光参数
+  threeScene.add(
+    new THREE.HemisphereLight(
+      SCENE_PRESENTATION.hemiSky,
+      SCENE_PRESENTATION.hemiGround,
+      SCENE_PRESENTATION.hemiIntensity,
+    ),
+  )
+  threeScene.add(new THREE.AmbientLight(0xffffff, SCENE_PRESENTATION.ambientIntensity))
+  const directional = new THREE.DirectionalLight(
+    SCENE_PRESENTATION.keyLight,
+    SCENE_PRESENTATION.keyIntensity,
+  )
+  directional.position.set(12, 24, 12)
+  directional.castShadow = true
+  directional.shadow.mapSize.set(2048, 2048)
+  directional.shadow.bias = -0.0004
+  directional.shadow.normalBias = 0.02
   threeScene.add(directional)
+  const fill = new THREE.DirectionalLight(
+    SCENE_PRESENTATION.fillLight,
+    SCENE_PRESENTATION.fillIntensity,
+  )
+  fill.position.set(-16, 12, -14)
+  threeScene.add(fill)
+  const rim = new THREE.DirectionalLight(SCENE_PRESENTATION.rimLight, SCENE_PRESENTATION.rimIntensity)
+  rim.position.set(-6, 20, -26)
+  threeScene.add(rim)
   threeScene.add(new THREE.GridHelper(24, 24, 0x6f7c8c, 0x39414f))
+  // 可见地面：只有 GridHelper 时物体像悬浮在空里，补一块与编辑器同口径的地面，
+  // 目标环与轨迹线才有明确的空间参照（地面略低于网格，避免 z-fighting）
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 24),
+    new THREE.MeshStandardMaterial({ color: 0x2b333d, roughness: 0.94, metalness: 0 }),
+  )
+  ground.rotation.x = -Math.PI / 2
+  ground.position.y = -0.02
+  threeScene.add(ground)
 
   objectGroup = new THREE.Group()
   targetGroup = new THREE.Group()
@@ -297,6 +417,8 @@ onBeforeUnmount(() => {
   controls?.dispose()
   disposeGroup(objectGroup)
   disposeGroup(targetGroup)
+  objectMeshes.clear()
+  targetMeshes.clear()
   disposeTrail()
   renderer?.dispose()
   // 归还 WebGL 上下文：只 dispose 不 forceContextLoss 时，反复进出 AI 实验室

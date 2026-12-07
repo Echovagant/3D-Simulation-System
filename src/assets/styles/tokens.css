@@ -84,4 +84,17 @@
 
   /* ---- 等宽数字体系：仿真参数 / 坐标 / 帧率 / 统计值用 ---- */
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, 'Courier New', monospace;
+  /* 正文统一从这里取，不在各组件重复写字体栈 */
+  --font-sans: 'Microsoft YaHei', 'Arial', sans-serif;
+
+  /* ---- 间距阶：页面留白、面板内边距、卡片间距统一从这里取 ---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  /* 普通页面的内容区内边距（壳层统一给，页面自身不再叠加一层 padding） */
+  --page-gutter: 30px;
 }

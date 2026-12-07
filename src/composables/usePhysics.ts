@@ -288,6 +288,8 @@ export function usePhysics(): PhysicsInstance {
     ground.name = groundConfig?.name ?? 'Ground'
     // 顶面贴在 y = 0：场景里其他东西都以 y = 0 为地面
     ground.position.set(0, -half.y, 0)
+    // 阴影管线既然开着，地面就要真的接住阴影
+    ground.receiveShadow = true
     ground.userData.physics = {
       type: 'static',
       shape: 'box',

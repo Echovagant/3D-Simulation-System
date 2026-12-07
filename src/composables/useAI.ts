@@ -590,6 +590,7 @@ export function useAI() {
     mesh.scale.setScalar(AGENT_SIZE)
     mesh.position.copy(agentSpawnPosition(index))
     mesh.name = `ai-agent-${agent.id}`
+    mesh.castShadow = true
     mesh.userData.agentId = agent.id
     mesh.userData.physics = {
       type: 'dynamic',
@@ -699,6 +700,7 @@ export function useAI() {
         new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.8, metalness: 0.05 }),
       )
       mesh.name = `ai-obstacle-${i}`
+      mesh.castShadow = true
       mesh.position.set(Math.cos(angle) * radius, size / 2, Math.sin(angle) * radius)
       mesh.rotation.y = random() * Math.PI
       mesh.userData.physics = {
@@ -807,6 +809,9 @@ export function useAI() {
         restitution: GROUND_RESTITUTION,
       },
     })
+    // 主光阴影已开：地面要真的接住阴影（usePhysics 创建时统一 receiveShadow）
+    const ground = currentScene.getObjectByName('ai-arena-ground')
+    if (ground) ground.receiveShadow = true
 
     buildWalls()
     refreshBindings()

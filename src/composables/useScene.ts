@@ -1,11 +1,15 @@
 // src/composables/useScene.ts
 import { onMounted, watch } from 'vue'
 import * as THREE from 'three'
+import { SCENE_PRESENTATION } from '@/config/scenePresentation'
 import { useThree } from './useThree'
 
 const GRID_NAME = 'ai-arena-grid'
 const AMBIENT_LIGHT_NAME = 'ai-arena-ambient-light'
+const HEMISPHERE_LIGHT_NAME = 'ai-arena-hemisphere-light'
 const DIRECTIONAL_LIGHT_NAME = 'ai-arena-directional-light'
+const FILL_LIGHT_NAME = 'ai-arena-fill-light'
+const RIM_LIGHT_NAME = 'ai-arena-rim-light'
 
 /**
  * 演武场的静态布景：网格 + 灯光。
@@ -22,20 +26,65 @@ const DIRECTIONAL_LIGHT_NAME = 'ai-arena-directional-light'
 export function useScene() {
   const { scene, camera, renderer, initThree } = useThree()
 
-  /** 环境光 + 平行光（幂等） */
+  /** 环境光 + 三点布光（与编辑器/仿真同一套 SCENE_PRESENTATION 参数；幂等） */
   const addLights = (): void => {
     if (!scene.value) return
-    if (!scene.value.getObjectByName(AMBIENT_LIGHT_NAME)) {
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.9)
-      ambientLight.name = AMBIENT_LIGHT_NAME
-      scene.value.add(ambientLight)
+    const addOrUpdate = (name: string, create: () => THREE.Light): void => {
+      const existing = scene.value?.getObjectByName(name) as THREE.Light | undefined
+      if (existing) {
+        // 单例场景跨页面保留时，参数也要统一到当前口径，不是只认第一次创建的值
+        const next = create()
+        existing.color.copy(next.color)
+        existing.intensity = next.intensity
+        existing.position.copy(next.position)
+        return
+      }
+      const light = create()
+      light.name = name
+      scene.value?.add(light)
     }
-    if (!scene.value.getObjectByName(DIRECTIONAL_LIGHT_NAME)) {
-      const directionalLight = new THREE.DirectionalLight(0xffffff, 2)
-      directionalLight.name = DIRECTIONAL_LIGHT_NAME
-      directionalLight.position.set(8, 14, 10)
-      scene.value.add(directionalLight)
-    }
+
+    addOrUpdate(
+      AMBIENT_LIGHT_NAME,
+      () => new THREE.AmbientLight(0xffffff, SCENE_PRESENTATION.ambientIntensity),
+    )
+    addOrUpdate(
+      HEMISPHERE_LIGHT_NAME,
+      () =>
+        new THREE.HemisphereLight(
+          SCENE_PRESENTATION.hemiSky,
+          SCENE_PRESENTATION.hemiGround,
+          SCENE_PRESENTATION.hemiIntensity,
+        ),
+    )
+    addOrUpdate(DIRECTIONAL_LIGHT_NAME, () => {
+      const sun = new THREE.DirectionalLight(
+        SCENE_PRESENTATION.keyLight,
+        SCENE_PRESENTATION.keyIntensity,
+      )
+      sun.position.set(12, 24, 12)
+      sun.castShadow = true
+      sun.shadow.mapSize.set(2048, 2048)
+      sun.shadow.bias = -0.0004
+      sun.shadow.normalBias = 0.02
+      return sun
+    })
+    addOrUpdate(FILL_LIGHT_NAME, () => {
+      const fill = new THREE.DirectionalLight(
+        SCENE_PRESENTATION.fillLight,
+        SCENE_PRESENTATION.fillIntensity,
+      )
+      fill.position.set(-16, 12, -14)
+      return fill
+    })
+    addOrUpdate(RIM_LIGHT_NAME, () => {
+      const rim = new THREE.DirectionalLight(
+        SCENE_PRESENTATION.rimLight,
+        SCENE_PRESENTATION.rimIntensity,
+      )
+      rim.position.set(-6, 20, -26)
+      return rim
+    })
   }
 
   /** 网格辅助线（幂等）——贴在地面顶面之上 1 厘米 */

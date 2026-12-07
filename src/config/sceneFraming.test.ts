@@ -16,7 +16,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { labFraming, arenaFraming } from './sceneFraming'
+import { labFraming, arenaFraming, boundsFromPoints, fitCameraToContent } from './sceneFraming'
 
 const SRC = join(process.cwd(), 'src')
 
@@ -60,5 +60,46 @@ describe('取景参数', () => {
       // target.set(0, 2, 0) 这种写法一旦出现，轨道中心就和相机瞄点分家了
       expect(source, file).not.toMatch(/target\.set\(\s*-?\d/)
     }
+  })
+
+  describe('按内容取景', () => {
+    it('没有点或只有一个点时回退到默认机位', () => {
+      expect(boundsFromPoints([])).toBeNull()
+      expect(boundsFromPoints([{ x: 1, y: 1, z: 1 }])).toBeNull()
+      expect(fitCameraToContent(null, labFraming)).toEqual(labFraming)
+    })
+
+    it('目标点取内容中心，机位沿统一方向退到能看清内容的距离', () => {
+      const bounds = boundsFromPoints([
+        { x: 0, y: 0, z: 0 },
+        { x: 10, y: 0, z: 0 },
+      ])
+      expect(bounds?.center).toEqual({ x: 5, y: 0, z: 0 })
+      expect(bounds?.radius).toBe(5)
+
+      const framing = fitCameraToContent(bounds, arenaFraming)
+      expect(framing.fov).toBe(50)
+      expect(framing.target).toEqual({ x: 5, y: 0, z: 0 })
+      // 相机在内容中心的斜上方，且比「半径 5」退得更远
+      expect(framing.position.x).toBeGreaterThan(5)
+      expect(framing.position.y).toBeGreaterThan(0)
+      expect(framing.position.z).toBeGreaterThan(0)
+    })
+
+    it('padding 越大退得越远；方向会归一化', () => {
+      const bounds = { center: { x: 0, y: 0, z: 0 }, radius: 4 }
+      const near = fitCameraToContent(bounds, labFraming, { padding: 1.1 })
+      const far = fitCameraToContent(bounds, labFraming, { padding: 2 })
+      const nearDistance = Math.hypot(near.position.x, near.position.y, near.position.z)
+      const farDistance = Math.hypot(far.position.x, far.position.y, far.position.z)
+      expect(farDistance).toBeGreaterThan(nearDistance)
+
+      const custom = fitCameraToContent(bounds, labFraming, {
+        direction: { x: 0, y: 2, z: 0 },
+      })
+      expect(custom.position.x).toBe(0)
+      expect(custom.position.z).toBe(0)
+      expect(custom.position.y).toBeGreaterThan(0)
+    })
   })
 })

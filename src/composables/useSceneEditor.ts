@@ -27,6 +27,7 @@ import {
   createGrid,
   SCENE_PRESENTATION,
 } from '../config/scenePresentation'
+import { boundsFromPoints, fitCameraToContent } from '../config/sceneFraming'
 import { normalizeSceneCamera } from '../utils/sceneCamera'
 import { buildModelCollisionGeometry } from '../utils/modelCollision'
 import type {
@@ -306,13 +307,26 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   const resetCameraToDefault = (size: number): void => {
     if (!camera) return
     const distance = size * 0.42
-    camera.position.set(distance, distance * 0.78, distance)
-    camera.lookAt(0, 1, 0)
+    const fallback = {
+      position: { x: distance, y: distance * 0.78, z: distance },
+      fov: SCENE_PRESENTATION.defaultFov,
+      target: { x: 0, y: 1, z: 0 },
+    }
+    // 有内容时按内容构图：不再让主体缩在画面一角；空场景仍用按场地边长算的机位
+    const contentPoints: Array<{ x: number; y: number; z: number }> = []
+    scene?.traverse((object) => {
+      if (object instanceof THREE.Mesh && object.name !== 'Ground') {
+        contentPoints.push({ x: object.position.x, y: object.position.y, z: object.position.z })
+      }
+    })
+    const framing = fitCameraToContent(boundsFromPoints(contentPoints), fallback)
+    camera.position.set(framing.position.x, framing.position.y, framing.position.z)
+    camera.lookAt(framing.target.x, framing.target.y, framing.target.z)
     if (controls) {
-      controls.target.set(0, 1, 0)
+      controls.target.set(framing.target.x, framing.target.y, framing.target.z)
       controls.update()
     }
-    store.setViewTarget({ x: 0, y: 1, z: 0 })
+    store.setViewTarget({ ...framing.target })
   }
 
   // 添加光源
