@@ -20,8 +20,12 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.db import SessionLocal
+from sqlalchemy import inspect
+
+from app.config import settings
+from app.db import SessionLocal, engine
 from app.errors import ApiError
+from app.migrate import upgrade_database
 from app.schemas import LlmCompleteRequest, LlmMessage
 from app.services import gym_evaluation_service as evals
 from app.services import gym_llm_policy, gym_service, llm_failures, llm_proxy
@@ -29,6 +33,41 @@ from app.services import gym_llm_policy, gym_service, llm_failures, llm_proxy
 logger = logging.getLogger(__name__)
 
 GOAL_RADIUS = gym_service.GOAL_RADIUS
+
+# 启动时等数据库迁移到位的上限（秒）：先起 worker、后起后端也能等到表建出来
+STARTUP_MIGRATION_WAIT_SECONDS = 30.0
+
+
+def _evaluation_table_ready() -> bool:
+    """评测表建出来了没有。worker 的每一步都依赖它，先确认再往下走。"""
+    return inspect(engine).has_table("gym_evaluation_jobs")
+
+
+async def _ensure_database_ready() -> None:
+    """启动时先确认数据库迁移到位，不再一段 traceback 崩在 no such table 上。
+
+    表还没建时：能自己跑迁移就跑一次（Alembic 幂等），否则等后端把表建出来；
+    等不到给一句可读的话并退出，而不是甩一段 SQLAlchemy 栈。
+    """
+    if _evaluation_table_ready():
+        return
+    if settings.auto_migrate and not settings.database_url.endswith(":memory:"):
+        try:
+            upgrade_database()
+            logger.info("评测 worker：数据库迁移已跑到最新")
+            return
+        except Exception as exc:  # noqa: BLE001 —— 自己跑不成再等后端，不先崩
+            logger.warning("评测 worker 自己跑迁移没成功（%s），改为等表就绪", exc)
+    deadline = time.monotonic() + STARTUP_MIGRATION_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if _evaluation_table_ready():
+            return
+        await asyncio.sleep(0.5)
+    logger.error(
+        "评测 worker 启动失败：数据库里还没有 gym_evaluation_jobs 表。"
+        "先起后端（它会自动迁移），或让 worker 也能跑迁移（BACKEND_AUTO_MIGRATE=true）。"
+    )
+    raise SystemExit("数据库迁移还没到位，评测 worker 退出")
 
 
 def _llm_step_source(
@@ -349,7 +388,12 @@ async def run_gym_evaluation(ctx: dict[str, Any], job_id: str) -> None:
 
 
 async def _reap_on_startup(ctx: dict[str, Any]) -> None:
-    """启动清理：上次进程崩溃留下的 running 任务标 failed。"""
+    """启动清理：上次进程崩溃留下的 running 任务标 failed。
+
+    先做迁移保障：以前 worker 先于后端启动就直接崩在
+    ``no such table: gym_evaluation_jobs``，一段 traceback 什么也没说清。
+    """
+    await _ensure_database_ready()
     session = SessionLocal()
     try:
         count = evals.reap_interrupted_jobs(session)
