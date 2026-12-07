@@ -95,6 +95,22 @@
             </div>
           </div>
 
+          <div class="toolbar-group">
+            <button
+              class="toolbar-btn character-roam-btn"
+              :class="{ active: characterActive }"
+              @click="toggleCharacterRoam"
+              :title="
+                characterActive
+                  ? '退出角色漫游 (Esc)'
+                  : '角色漫游：WASD 移动 / Shift 奔跑 / 空格跳跃'
+              "
+            >
+              <i class="fas fa-robot"></i>
+              <span class="btn-text">角色漫游</span>
+            </button>
+          </div>
+
           <!-- 点击施力：默认关闭，关闭时点击视口只做选中（原行为） -->
           <div class="toolbar-group impulse-group">
             <label class="impulse-toggle" title="开启后点击动态刚体，沿相机水平朝向施加冲量">
@@ -160,7 +176,7 @@
             <button class="toolbar-btn" @click="saveExperiment" title="保存实验配置">
               <i class="fas fa-save"></i>
             </button>
-            <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
+
           </div>
         </div>
 
@@ -174,6 +190,13 @@
               <span class="label">FPS:</span>
               <span class="value" :class="{ low: fps < 30 }">{{ fps }}</span>
             </span>
+          </div>
+
+          <!-- 角色漫游 HUD：操作提示与当前动作 -->
+          <div v-if="characterActive" class="character-hud">
+            <span class="character-hud-title">角色漫游</span>
+            <span class="character-hud-keys">WASD 移动 · Shift 奔跑 · 空格跳跃 · Esc 退出</span>
+            <span class="character-hud-state">动作：{{ characterActionLabel }}</span>
           </div>
         </div>
 
@@ -261,6 +284,11 @@
             <p class="lab-env-hint">
               与场景编辑器同一套时段/天气；切换后天空、太阳、雾与地面立即生效。
             </p>
+
+            <label class="lab-env-grid" title="显示/隐藏地面网格">
+              <input v-model="gridVisible" type="checkbox" />
+              显示网格
+            </label>
           </div>
         </section>
 
@@ -514,13 +542,14 @@ import SimulationBatchPanel from '@/components/simulations/SimulationBatchPanel.
 import RenderPanel from '@/components/simulations/RenderPanel.vue'
 import ExperimentHistoryPanel from '@/components/simulations/ExperimentHistoryPanel.vue'
 import { usePhysics } from '@/composables/usePhysics'
+import { useCharacterController } from '@/composables/useCharacterController'
 import { simulationConfig } from '@/config/simulation'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
 import { createGroundMaterial, type GroundMaterialSet } from '@/utils/groundMaterial'
-import { loadEnvironmentScene } from '@/utils/environmentScene'
-import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
+
+
 import { loadGlbModel, loadGlbModelWithAnimations } from '@/utils/glbLoader'
 
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
@@ -528,10 +557,8 @@ import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
 import { afterNextPaint } from '@/utils/afterNextPaint'
 import { WEDGE_VERTICES, createWedgeGeometry } from '@/utils/primitiveFactory'
-import {
-  applySceneEnvironmentToThree,
-  type SceneEnvironmentLightRig,
-} from '@/utils/sceneEnvironmentApply'
+import type { SceneEnvironmentLightRig } from '@/utils/sceneEnvironmentApply'
+import { applyEnvironmentToViewport } from '@/utils/sceneEnvironmentRuntime'
 import {
   DEFAULT_SCENE_ENVIRONMENT,
   SCENE_TIME_PRESETS,
@@ -614,8 +641,7 @@ const selectedPhysicsRestitution = ref(0.2)
  */
 const worldSize = ref<SceneWorldSize>(20)
 let gridHelper: THREE.Object3D | null = null
-/** 默认环境背景（森林/城市街道），只做视觉背景，不参与物理 */
-let environmentScene: THREE.Group | null = null
+
 /** 默认演示里的角色动画（robot.glb 的 idle/walk...） */
 const characterMixers: THREE.AnimationMixer[] = []
 
@@ -697,8 +723,7 @@ const recordedData = ref<
 >([])
 const lastSampleTime = ref(0)
 const selectedPreset = ref('')
-/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
-const environmentPreset = ref('neutral')
+/** 网格开关（默认关闭，需要时再开） */
 const gridVisible = ref(false)
 
 // 物理世界
@@ -711,6 +736,38 @@ const {
   ready,
   getRapierModule,
 } = usePhysics()
+
+/**
+ * 角色漫游控制器：WASD/Shift/空格 控制一个第三人称角色，射线接地 + 胶囊足迹，
+ * 与物理步进解耦（暂停仿真也能走动）。详见 useCharacterController。
+ */
+const characterController = useCharacterController({
+  getScene: () => scene,
+  getCamera: () => camera,
+  getDomElement: () => viewportRef.value,
+  getWorldSize: () => worldSize.value,
+})
+const characterActive = characterController.active
+const characterAction = characterController.action
+const CHARACTER_ACTION_LABEL: Record<string, string> = {
+  idle: '待机',
+  walk: '行走',
+  run: '奔跑',
+  jump: '跳跃',
+  fall: '下落',
+}
+const characterActionLabel = computed(() => CHARACTER_ACTION_LABEL[characterAction.value] ?? '待机')
+
+const toggleCharacterRoam = async (): Promise<void> => {
+  await characterController.toggle()
+  needsRender = true
+}
+
+// 进入角色漫游时让出轨道控制器，退出时归还
+watch(characterActive, (on) => {
+  if (orbitControls) orbitControls.enabled = !on
+  needsRender = true
+})
 
 /**
  * 固定步长累加器：与场景编辑器共用同一套步长定义。
@@ -868,10 +925,13 @@ const initThree = () => {
 /** 把环境落到实验室场景（与编辑器共用同一份实现） */
 const applyLabEnvironment = (raw: SceneEnvironment | null | undefined) => {
   if (!scene) return
-  applySceneEnvironmentToThree(scene, labLights, raw, {
+  applyEnvironmentToViewport(scene, labLights, raw, {
     worldSize: worldSize.value,
     ground: scene.getObjectByName('Ground'),
+    enhancement,
   })
+  // 暂停时渲染循环会跳过重画；环境切换必须显式请求一帧，否则界面仍是旧天气
+  needsRender = true
 }
 
 /** 物理地面与编辑器同尺寸：地面边长 = worldSize */
@@ -895,35 +955,6 @@ const labGroundOptions = () => {
 }
 
 /** 重建网格：场地切换时网格必须与地面同尺寸 */
-/** 释放默认环境背景 */
-const disposeEnvironmentScene = () => {
-  if (!environmentScene || !scene) return
-  scene.remove(environmentScene)
-  environmentScene.traverse((object) => {
-    if (object instanceof THREE.Mesh) {
-      object.geometry?.dispose()
-      const materials = Array.isArray(object.material) ? object.material : [object.material]
-      materials.forEach((material) => material?.dispose())
-    }
-  })
-  environmentScene = null
-}
-
-/** 加载默认环境背景：森林/城市街道，失败保持空场景 */
-const loadLabEnvironmentScene = async (): Promise<void> => {
-  if (!scene) return
-  try {
-    const next = await loadEnvironmentScene('forest', worldSize.value)
-    if (!scene) return
-    disposeEnvironmentScene()
-    environmentScene = next
-    scene.add(next)
-    needsRender = true
-  } catch {
-    // 背景是增强，不阻断仿真
-  }
-}
-
 const rebuildLabGrid = (size = worldSize.value) => {
   if (!scene) return
   if (gridHelper) {
@@ -936,8 +967,8 @@ const rebuildLabGrid = (size = worldSize.value) => {
   }
   gridHelper = createGrid(size)
   scene.add(gridHelper)
-  // 场地尺寸变了，背景也按新尺寸重建
-  void loadLabEnvironmentScene()
+  // 网格对象已重建：同步给视口增强层，否则开关仍作用在旧对象上
+  enhancement?.setGrid(gridHelper)
 }
 
 /** 按场地边长取景：20 用既有 labFraming，40/60 等比后退 */
@@ -1042,8 +1073,10 @@ const render = () => {
     return
   }
 
-  // 更新轨道控制器；update() 返回「这一帧视角是否真的变了」
-  const controlsChanged = orbitControls ? orbitControls.update() : false
+  // 更新轨道控制器；update() 返回「这一帧视角是否真的变了」。
+  // 角色漫游模式下由 useCharacterController 接管相机，轨道控制器让位。
+  const controlsChanged =
+    !characterActive.value && orbitControls ? orbitControls.update() : false
 
   // 计算 FPS：固定帧数窗口的平均值（单帧耗时的倒数在快帧时会飙到 1000+）
   const now = performance.now()
@@ -1098,9 +1131,14 @@ const render = () => {
     physicsAccumulator.reset()
   }
 
+  // 角色漫游：独立于仿真步进推进角色位移与跟随相机（暂停仿真也能走动）
+  if (characterActive.value) {
+    characterController.update(frameDelta)
+  }
+
   // 渲染场景：播放中、视角刚变过、或场景被改过才重画；
   // 暂停且没有交互时不每帧空转渲染（省电，也不和后台任务抢 GPU）
-  if (isPlaying.value || controlsChanged || needsRender) {
+  if (isPlaying.value || controlsChanged || needsRender || characterActive.value) {
     if (enhancement) enhancement.render()
     else renderer.render(scene, camera)
     needsRender = false
@@ -1380,9 +1418,11 @@ const syncSelectedPhysics = () => {
 }
 
 watch(selectedObject, syncSelectedPhysics, { immediate: true })
-// 环境预设与网格开关：变化时只改环境，不重建场景
-watch(environmentPreset, (value) => enhancement?.setPreset(value))
-watch(gridVisible, (value) => enhancement?.setGridVisible(value))
+// 网格开关：只切网格显隐，不重写环境
+watch(gridVisible, (value) => {
+  enhancement?.setGridVisible(value)
+  needsRender = true
+})
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
 
@@ -2033,8 +2073,7 @@ const createDemoScene = () => {
   // 资产可用时把基础几何体换成更有细节的 GLB 模型；
   // 保留物体名称、位置与物理属性，加载失败就保留基础几何体
   void replaceDemoWithGlb()
-  // 森林背景作为默认空间环境；失败保持空场景
-  void loadLabEnvironmentScene()
+
 }
 
 /** 默认演示的 GLB 替换：只换外观，不改物体名称/位置/物理属性 */
@@ -2338,8 +2377,13 @@ const runInitSteps = async () => {
         worldSize: worldSize.value,
         ground: (scene.getObjectByName('Ground') as THREE.Mesh | undefined) ?? null,
         grid: gridHelper,
+        gridVisible: gridVisible.value,
+        // 灯光由右侧「场景环境」面板统一控制，预设不再插第二套灯
+        applyLights: false,
         sky: true,
       })
+      // enhancement 就绪后把当前环境（含天空/雨雪）补落一次
+      applyLabEnvironment(labEnvironment.value)
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).replace(/[。.]$/, '')
       throw new Error(
@@ -2439,8 +2483,9 @@ onUnmounted(() => {
   viewportResizeObserver?.disconnect()
   viewportResizeObserver = null
 
-  // 释放默认环境背景
-  disposeEnvironmentScene()
+
+  // 停止并释放角色漫游控制器
+  characterController.dispose()
   // 停止并释放角色动画
   characterMixers.forEach((mixer) => mixer.stopAllAction())
   characterMixers.length = 0
@@ -2676,6 +2721,23 @@ onMounted(() => {
   cursor: not-allowed;
 }
 
+/* 角色漫游激活态：按钮高亮，提示当前处于漫游模式 */
+.toolbar-btn.active {
+  background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+/* 带文字的工具栏按钮改为自适应宽度 */
+.toolbar-btn.character-roam-btn {
+  width: auto;
+  padding: 0 10px;
+  gap: 6px;
+}
+
+.toolbar-btn .btn-text {
+  font-size: 13px;
+}
+
 .speed-control {
   display: flex;
   align-items: center;
@@ -2800,6 +2862,34 @@ onMounted(() => {
   flex-direction: row;
   align-items: baseline;
   gap: 4px;
+}
+
+/* 角色漫游 HUD：放在视口顶部居中的操作提示条 */
+.character-hud {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+  z-index: 100;
+  pointer-events: none;
+}
+
+.character-hud-title {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.character-hud-state {
+  color: var(--text-1);
 }
 
 .simulation-status-panel {
@@ -2944,6 +3034,16 @@ onMounted(() => {
   color: var(--text-3);
   font-size: 11px;
   line-height: 1.5;
+}
+
+.lab-env-grid {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
 }
 
 /* 「全局批量生效」警示标签：小字 --accent-2，挂在环境设置标题旁（从 InfoTip 升级而来） */

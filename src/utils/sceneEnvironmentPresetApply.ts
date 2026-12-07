@@ -35,6 +35,28 @@ const getBackgroundTexture = (top: string, middle: string, bottom: string): THRE
   return texture
 }
 
+/**
+ * 网格显隐：只切可见性并统一淡线样式，不重写背景/雾/灯光/地面。
+ *
+ * `viewportEnhancement.setGridVisible` 走这里而不是整份 `applyPreset`，
+ * 避免「开关网格」把用户刚切好的天气环境覆盖回预设基线。
+ */
+export const applyGridVisibility = (
+  grid: THREE.Object3D | null | undefined,
+  visible: boolean,
+): void => {
+  if (!grid) return
+  grid.visible = visible
+  // 网格线更淡：透明 + 降低不透明度，避免「工程图」感
+  grid.traverse((child) => {
+    if (child instanceof THREE.LineSegments) {
+      const material = child.material as THREE.LineBasicMaterial
+      material.transparent = true
+      material.opacity = 0.35
+    }
+  })
+}
+
 export interface SceneEnvironmentApplyOptions {
   worldSize: number
   ground?: THREE.Mesh | null
@@ -127,17 +149,7 @@ export const applySceneEnvironmentPreset = (
     material.roughness = preset.ground.roughness
   }
 
-  if (options.grid) {
-    options.grid.visible = options.gridVisible ?? true
-    // 网格线更淡：透明 + 降低不透明度，避免「工程图」感
-    options.grid.traverse((child) => {
-      if (child instanceof THREE.LineSegments) {
-        const material = child.material as THREE.LineBasicMaterial
-        material.transparent = true
-        material.opacity = 0.35
-      }
-    })
-  }
+  applyGridVisibility(options.grid, options.gridVisible ?? true)
 
   scene.environmentIntensity = preset.environmentIntensity
 }

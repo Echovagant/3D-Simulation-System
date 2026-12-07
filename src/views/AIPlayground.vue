@@ -59,7 +59,11 @@
             />
             <template #actions>
 
-              <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
+              <SceneEnvironmentSelector
+                v-model:time-of-day="timeOfDay"
+                v-model:weather="weather"
+                v-model:gridVisible="gridVisible"
+              />
               <!-- 操作提示默认收起，避免遮挡实时画面；H 键与这个按钮同效 -->
               <button
                 type="button"
@@ -203,10 +207,13 @@
 <script lang="ts" setup>
 import { ref, computed, reactive, onMounted, onUnmounted, watch } from 'vue'
 import ViewportState from '@/components/common/ViewportState.vue'
-import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
+import SceneEnvironmentSelector from '@/components/common/SceneEnvironmentSelector.vue'
 import { applyCinematicRenderer, applySceneAtmosphere } from '@/config/scenePresentation'
 import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import { getTimeWeatherValues } from '@/utils/sceneEnvironment'
+import { applyEnvironmentToViewport } from '@/utils/sceneEnvironmentRuntime'
+import type { SceneTimeOfDay, SceneWeather } from '@/types'
 import { useRouter } from 'vue-router'
 import * as THREE from 'three'
 import { useThree } from '@/composables/useThree'
@@ -235,8 +242,9 @@ const isLoading = ref(true)
 const initError = ref('')
 /** 提示层显隐：H 键或面板头按钮切换；默认收起，避免遮挡实时画面 */
 const hintVisible = ref(false)
-/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
-const environmentPreset = ref('neutral')
+/** 场景环境（时段 × 天气）与网格开关 */
+const timeOfDay = ref<SceneTimeOfDay>('noon')
+const weather = ref<SceneWeather>('clear')
 const gridVisible = ref(false)
 
 // 组合式函数实例（useThree 是模块级单例，这几个实例共享同一套 three 上下文）
@@ -324,6 +332,20 @@ let isUnmounted = false
 /** 环境反射 + SMAA + 质量档位的统一入口 */
 let enhancement: ViewportEnhancement | null = null
 const clock = new THREE.Clock()
+
+/** 应用当前时段/天气：单套灯光 rig + 动态天空 + 雨雪粒子 */
+const applyAIPlaygroundEnvironment = (
+  time: SceneTimeOfDay,
+  weatherValue: SceneWeather,
+): void => {
+  const sceneRef = three.scene.value
+  if (!sceneRef) return
+  applyEnvironmentToViewport(sceneRef, scene.getLightRig(), getTimeWeatherValues(time, weatherValue), {
+    worldSize: 60,
+    ground: (sceneRef.getObjectByName('ai-arena-ground') as THREE.Mesh | undefined) ?? null,
+    enhancement,
+  })
+}
 
 /** 相机初始机位（也是 R 键的复位目标） */
 /**
@@ -437,6 +459,9 @@ const initializeScene = async () => {
         worldSize: 60,
         ground: three.scene.value?.getObjectByName('ai-arena-ground') as THREE.Mesh | undefined,
         grid: three.scene.value?.getObjectByName('ai-arena-grid'),
+        gridVisible: gridVisible.value,
+        // 灯光由 useScene 的 rig 统一控制，预设不再插第二套灯
+        applyLights: false,
         sky: true,
       },
     )
@@ -466,6 +491,8 @@ const initializeScene = async () => {
     // 建物理世界：地面、围墙、智能体与障碍物的刚体。
     // ⚠️ 必须 await——Rapier 是按需加载的 WASM，没就绪之前刚体还不存在。
     await ai.initPhysics()
+    // 物理地面建好后再落一次环境：地面颜色/粗糙度与雨雪、天空一起生效
+    applyAIPlaygroundEnvironment(timeOfDay.value, weather.value)
 
     // ⚠️ 初始化期间用户可能已经离开了页面：这时启动动画循环就等于开一个
     // 永远停不下来的 rAF（卸载时 animationId 还是 null，取消不掉）。
@@ -491,8 +518,10 @@ const retryInitialize = (): void => {
   void initializeScene()
 }
 
-// 环境预设与网格开关：变化时只改环境，不重建场景
-watch(environmentPreset, (value) => enhancement?.setPreset(value))
+// 场景环境与网格开关：变化时只改环境，不重建场景
+watch([timeOfDay, weather], ([time, weatherValue]) => {
+  applyAIPlaygroundEnvironment(time, weatherValue)
+})
 watch(gridVisible, (value) => enhancement?.setGridVisible(value))
 
 const startAnimationLoop = () => {

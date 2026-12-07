@@ -11,13 +11,21 @@ import {
   type RenderQualityLevel,
 } from '@/config/renderQuality'
 import { applyEnvironmentMap, type EnvironmentMapOptions } from './environmentMap'
-import { applySceneEnvironmentPreset } from './sceneEnvironmentPresetApply'
+import {
+  applyGridVisibility,
+  applySceneEnvironmentPreset,
+} from './sceneEnvironmentPresetApply'
 import {
   createDynamicSky,
   SKY_PRESET_MAP,
   type DynamicSkyHandle,
   type SkyWeather,
 } from './dynamicSky'
+import {
+  createPrecipitation,
+  type PrecipitationHandle,
+  type PrecipitationType,
+} from './precipitation'
 import {
   createPostprocessing,
   type PostprocessingOptions,
@@ -42,6 +50,8 @@ export interface ViewportEnhancementOptions {
   skyTime?: number
   skyWeather?: SkyWeather
   skyAzimuth?: number
+  /** 天空曝光基数：默认 0.9；按 ACES 管线与场景灯光标定 */
+  skyExposure?: number
 }
 
 export interface ViewportEnhancement {
@@ -53,10 +63,14 @@ export interface ViewportEnhancement {
   setPreset: (presetId: string) => void
   /** 网格开关 */
   setGridVisible: (visible: boolean) => void
+  /** 替换网格对象引用：切场地重建网格后必须同步，否则开关作用在已移除的旧对象上 */
+  setGrid: (grid: THREE.Object3D | null) => void
   /** 动态天空的时间/天气/太阳方位 */
   setSkyTime: (hour: number) => void
   setSkyWeather: (weather: SkyWeather) => void
   setSkyAzimuth: (degrees: number) => void
+  /** 直接控制雨/雪粒子（一般由 setSkyWeather 自动调用） */
+  setWeatherEffect: (type: PrecipitationType) => void
   dispose: () => void
 }
 
@@ -71,12 +85,45 @@ export const enhanceViewport = async (
   let currentPreset = options.preset ?? 'neutral'
   let gridVisible = options.gridVisible ?? false
   let sky: DynamicSkyHandle | null = null
+  let precipitation: PrecipitationHandle | null = null
+
+  let lastWeatherTimestamp = 0
+
+  const effectForSkyWeather = (weather: SkyWeather): PrecipitationType => {
+    if (weather === 'rain') return 'rain'
+    if (weather === 'snow') return 'snow'
+    return 'none'
+  }
+
+  const setWeatherEffect = (type: PrecipitationType): void => {
+
+    if (type === 'none') {
+      precipitation?.setType('none')
+      return
+    }
+    if (!precipitation) {
+      precipitation = createPrecipitation(scene, options.quality ?? DEFAULT_RENDER_QUALITY)
+    }
+    precipitation.setType(type)
+  }
+
+  /**
+   * 场地切换会重建网格（旧网格被移除、新网格同名重新加入）。
+   * 这里优先按名字解析当前场景里的网格，避免网格开关作用在已移除的旧对象上。
+   */
+  const resolveGrid = (): THREE.Object3D | null => {
+    if (options.grid?.parent) return options.grid
+    const byName =
+      typeof scene.getObjectByName === 'function' ? scene.getObjectByName('Grid') : undefined
+    if (byName) options.grid = byName
+    return options.grid ?? null
+  }
 
   const applyPreset = (): void => {
     applySceneEnvironmentPreset(scene, currentPreset, {
       worldSize,
       ground: options.ground,
-      grid: options.grid,
+      grid: resolveGrid(),
       gridVisible,
       applyLights: options.applyLights,
     })
@@ -94,7 +141,11 @@ export const enhanceViewport = async (
       worldSize,
       cameraFar: (camera as THREE.PerspectiveCamera).far ?? 1000,
       applyLights: options.applyLights,
+      // 天空已用不参与 tone mapping 的自绘材质；这个曝光只负责地面/模型，
+      // 回到接近原场景的 1.08，避免单套灯光下画面过暗。
+      exposure: options.skyExposure ?? 0.9,
     })
+    setWeatherEffect(effectForSkyWeather(options.skyWeather ?? skyPreset.weather))
   }
 
   const cleanupEnvironment = await applyEnvironmentMap(scene, renderer, {
@@ -110,8 +161,15 @@ export const enhanceViewport = async (
     ...options.postprocessing,
   })
 
+
   return {
-    render: () => post.render(),
+    render: () => {
+      const now = performance.now()
+      const delta = lastWeatherTimestamp === 0 ? 0 : (now - lastWeatherTimestamp) / 1000
+      lastWeatherTimestamp = now
+      precipitation?.update(delta, camera)
+      post.render()
+    },
     setSize: (width, height) => post.setSize(width, height),
     setQuality: (level) => {
       const next = RENDER_QUALITY_PRESETS[level]
@@ -130,17 +188,29 @@ export const enhanceViewport = async (
       sky?.setTime(skyPreset.time)
       sky?.setWeather(skyPreset.weather)
       sky?.setSunAzimuth(skyPreset.sunAzimuth)
+      setWeatherEffect(effectForSkyWeather(skyPreset.weather))
     },
     setGridVisible: (visible) => {
       gridVisible = visible
-      applyPreset()
+      applyGridVisibility(resolveGrid(), visible)
+    },
+    setGrid: (grid) => {
+      options.grid = grid
+      applyGridVisibility(grid, gridVisible)
     },
     setSkyTime: (hour) => sky?.setTime(hour),
-    setSkyWeather: (weather) => sky?.setWeather(weather),
+    setSkyWeather: (weather) => {
+      sky?.setWeather(weather)
+      setWeatherEffect(effectForSkyWeather(weather))
+    },
     setSkyAzimuth: (degrees) => sky?.setSunAzimuth(degrees),
+    setWeatherEffect,
     dispose: () => {
       sky?.dispose()
       sky = null
+      precipitation?.dispose()
+      precipitation = null
+
       cleanupEnvironment()
       post.dispose()
     },

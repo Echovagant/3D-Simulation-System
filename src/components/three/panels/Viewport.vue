@@ -39,6 +39,8 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { useSceneEditorStore } from '@/stores/sceneEditorStore'
 import type { SceneDocument } from '@/types'
 import { applyPivotDelta, type GizmoMode, type TransformTriple } from '@/utils/sceneTransform'
+import { resolveEnvironment } from '@/utils/sceneEnvironment'
+import { syncSkyToEnvironment } from '@/utils/sceneEnvironmentRuntime'
 
 // 定义相机更新事件的数据类型
 interface CameraUpdateData {
@@ -204,6 +206,18 @@ let enhancement: ViewportEnhancement | null = null
 /** 网格开关：默认关闭，需要时再开；地面始终保留 */
 const gridVisible = ref(false)
 
+
+// 网格开关真正落到渲染对象（之前只在初始化时传一次，勾选后完全没有反馈）
+watch(gridVisible, (value) => enhancement?.setGridVisible(value))
+
+/** 右侧「环境与灯光」面板变更：同步动态天空与雨雪粒子 */
+const onSceneEnvironmentChange = (event: Event): void => {
+
+  if (!enhancement) return
+  const resolved = resolveEnvironment((event as CustomEvent).detail)
+  syncSkyToEnvironment(enhancement, resolved)
+}
+
 // 调试日志已移除
 
 /**
@@ -288,8 +302,13 @@ const initRenderer = () => {
       // 场景编辑器也显示动态天空；只做天空/雾，不覆盖右侧面板的灯光
       sky: true,
     }).then((instance) => {
-      if (isUnmounted.value) instance.dispose()
-      else enhancement = instance
+      if (isUnmounted.value) {
+        instance.dispose()
+        return
+      }
+      enhancement = instance
+      // 首帧就按当前 store 环境同步天空/天气（加载存档时不会被默认天空覆盖）
+      syncSkyToEnvironment(instance, resolveEnvironment(sceneEditorStore.environment))
     })
   }
 }
@@ -970,6 +989,9 @@ onMounted(() => {
     // 初始化渲染器
     initRenderer()
 
+    // 右侧环境面板变更时同步天空/天气（灯光仍由面板统一控制）
+    window.addEventListener('apply-scene-environment', onSceneEnvironmentChange)
+
     // 启动渲染循环
     startRendering()
 
@@ -1007,6 +1029,9 @@ onMounted(() => {
 onUnmounted(() => {
   // 标记组件已卸载
   isUnmounted.value = true
+
+  // 清理环境事件监听
+  window.removeEventListener('apply-scene-environment', onSceneEnvironmentChange)
 
   // 清理渲染循环
   stopRendering()

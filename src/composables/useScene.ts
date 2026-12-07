@@ -2,6 +2,7 @@
 import { onMounted, watch } from 'vue'
 import * as THREE from 'three'
 import { SCENE_PRESENTATION } from '@/config/scenePresentation'
+import type { SceneEnvironmentLightRig } from '@/utils/sceneEnvironmentApply'
 import { useThree } from './useThree'
 
 const GRID_NAME = 'ai-arena-grid'
@@ -99,6 +100,25 @@ export function useScene() {
     }
   }
 
+  /** 取当前场景的灯光引用：统一环境应用据此写入强度/颜色 */
+  const getLightRig = (): SceneEnvironmentLightRig => ({
+    ambient: (scene.value?.getObjectByName(AMBIENT_LIGHT_NAME) as
+      | THREE.AmbientLight
+      | undefined) ?? null,
+    hemisphere: (scene.value?.getObjectByName(HEMISPHERE_LIGHT_NAME) as
+      | THREE.HemisphereLight
+      | undefined) ?? null,
+    sun: (scene.value?.getObjectByName(DIRECTIONAL_LIGHT_NAME) as
+      | THREE.DirectionalLight
+      | undefined) ?? null,
+    fill: (scene.value?.getObjectByName(FILL_LIGHT_NAME) as
+      | THREE.DirectionalLight
+      | undefined) ?? null,
+    rim: (scene.value?.getObjectByName(RIM_LIGHT_NAME) as
+      | THREE.DirectionalLight
+      | undefined) ?? null,
+  })
+
   /** 确保场景存在并把布景放进去（可重复调用） */
   const initScene = (): void => {
     initThree()
@@ -125,5 +145,6 @@ export function useScene() {
     initScene,
     addLights,
     addGrid,
+    getLightRig,
   }
 }

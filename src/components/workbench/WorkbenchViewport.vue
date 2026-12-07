@@ -2,7 +2,11 @@
   <section class="wb-viewport" aria-label="3D 视口">
     <div class="viewport-head">
       <h3 class="viewport-title">3D 视口</h3>
-      <EnvironmentPresetSelector v-model="preset" v-model:gridVisible="gridVisible" />
+      <SceneEnvironmentSelector
+        v-model:time-of-day="timeOfDay"
+        v-model:weather="weather"
+        v-model:gridVisible="gridVisible"
+      />
       <span class="viewport-meta">{{ metaLabel }}</span>
     </div>
     <div class="viewport-stage">
@@ -49,10 +53,14 @@ import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
 import { SCENE_PRESENTATION, MATERIAL_PRESETS, applySceneAtmosphere } from '@/config/scenePresentation'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
 import { createGroundMaterial } from '@/utils/groundMaterial'
-import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
+import { getTimeWeatherValues } from '@/utils/sceneEnvironment'
+import { applyEnvironmentToViewport } from '@/utils/sceneEnvironmentRuntime'
+import type { SceneEnvironmentLightRig } from '@/utils/sceneEnvironmentApply'
+import SceneEnvironmentSelector from '@/components/common/SceneEnvironmentSelector.vue'
 import type { GymObservation } from '@/services/api/gymWorkbench'
 import type { TrailPoint } from '@/services/gym/stepTrace'
 import type { ViewportHud } from '@/stores/gymWorkbenchStore'
+import type { SceneTimeOfDay, SceneWeather } from '@/types'
 import { buildViewportModel, type ViewportModel } from './viewportModel'
 
 /**
@@ -79,8 +87,9 @@ const props = defineProps<{
 
 const host = ref<HTMLElement | null>(null)
 const unsupported = ref(false)
-/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
-const preset = ref('neutral')
+/** 场景环境（时段 × 天气）与网格开关 */
+const timeOfDay = ref<SceneTimeOfDay>('noon')
+const weather = ref<SceneWeather>('clear')
 const gridVisible = ref(false)
 
 const model = computed<ViewportModel>(() => buildViewportModel(props.scene, props.observation))
@@ -96,6 +105,28 @@ let threeScene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let controls: OrbitControls | null = null
 let enhancement: ViewportEnhancement | null = null
+/** 工作台唯一一套灯光：环境应用只写这一套，避免与预设的 scene-* 灯双倍布光 */
+const lightRig: SceneEnvironmentLightRig = {
+  ambient: null,
+  hemisphere: null,
+  sun: null,
+  fill: null,
+  rim: null,
+}
+let groundMesh: THREE.Mesh | null = null
+
+/** 应用当前时段/天气：单套灯 rig + 动态天空 + 雨雪粒子 */
+const applyWorkbenchEnvironment = (
+  time: SceneTimeOfDay,
+  weatherValue: SceneWeather,
+): void => {
+  if (!threeScene) return
+  applyEnvironmentToViewport(threeScene, lightRig, getTimeWeatherValues(time, weatherValue), {
+    worldSize: 24,
+    ground: groundMesh,
+    enhancement,
+  })
+}
 /** 地面 PBR 纹理（卸载时释放） */
 let groundTextures: THREE.Texture[] = []
 let objectGroup: THREE.Group | null = null
@@ -361,44 +392,48 @@ const init = async (): Promise<void> => {
   controls.update()
 
   // 与编辑器/仿真同一套 SCENE_PRESENTATION 灯光参数
-  threeScene.add(
-    new THREE.HemisphereLight(
-      SCENE_PRESENTATION.hemiSky,
-      SCENE_PRESENTATION.hemiGround,
-      SCENE_PRESENTATION.hemiIntensity,
-    ),
+  lightRig.hemisphere = new THREE.HemisphereLight(
+    SCENE_PRESENTATION.hemiSky,
+    SCENE_PRESENTATION.hemiGround,
+    SCENE_PRESENTATION.hemiIntensity,
   )
-  threeScene.add(new THREE.AmbientLight(0xffffff, SCENE_PRESENTATION.ambientIntensity))
-  const directional = new THREE.DirectionalLight(
+  threeScene.add(lightRig.hemisphere)
+  lightRig.ambient = new THREE.AmbientLight(0xffffff, SCENE_PRESENTATION.ambientIntensity)
+  threeScene.add(lightRig.ambient)
+  lightRig.sun = new THREE.DirectionalLight(
     SCENE_PRESENTATION.keyLight,
     SCENE_PRESENTATION.keyIntensity,
   )
-  directional.position.set(12, 24, 12)
-  directional.castShadow = true
-  directional.shadow.mapSize.set(2048, 2048)
-  directional.shadow.bias = -0.0004
-  directional.shadow.normalBias = 0.02
-  threeScene.add(directional)
-  const fill = new THREE.DirectionalLight(
+  lightRig.sun.position.set(12, 24, 12)
+  lightRig.sun.castShadow = true
+  lightRig.sun.shadow.mapSize.set(2048, 2048)
+  lightRig.sun.shadow.bias = -0.0004
+  lightRig.sun.shadow.normalBias = 0.02
+  threeScene.add(lightRig.sun)
+  lightRig.fill = new THREE.DirectionalLight(
     SCENE_PRESENTATION.fillLight,
     SCENE_PRESENTATION.fillIntensity,
   )
-  fill.position.set(-16, 12, -14)
-  threeScene.add(fill)
-  const rim = new THREE.DirectionalLight(SCENE_PRESENTATION.rimLight, SCENE_PRESENTATION.rimIntensity)
-  rim.position.set(-6, 20, -26)
-  threeScene.add(rim)
+  lightRig.fill.position.set(-16, 12, -14)
+  threeScene.add(lightRig.fill)
+  lightRig.rim = new THREE.DirectionalLight(
+    SCENE_PRESENTATION.rimLight,
+    SCENE_PRESENTATION.rimIntensity,
+  )
+  lightRig.rim.position.set(-6, 20, -26)
+  threeScene.add(lightRig.rim)
   const gridHelper = new THREE.GridHelper(24, 24, 0x6f7c8c, 0x39414f)
+  gridHelper.name = 'Grid'
   threeScene.add(gridHelper)
   // 可见地面：只有 GridHelper 时物体像悬浮在空里，补一块与编辑器同口径的地面，
   // 目标环与轨迹线才有明确的空间参照（地面略低于网格，避免 z-fighting）
   const groundSet = createGroundMaterial(24)
   groundTextures.forEach((texture) => texture.dispose())
   groundTextures = groundSet.textures
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), groundSet.material)
-  ground.rotation.x = -Math.PI / 2
-  ground.position.y = -0.02
-  threeScene.add(ground)
+  groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), groundSet.material)
+  groundMesh.rotation.x = -Math.PI / 2
+  groundMesh.position.y = -0.02
+  threeScene.add(groundMesh)
 
   objectGroup = new THREE.Group()
   targetGroup = new THREE.Group()
@@ -408,10 +443,15 @@ const init = async (): Promise<void> => {
     quality: 'medium',
     preset: 'neutral',
     worldSize: 24,
-    ground,
+    ground: groundMesh,
     grid: gridHelper,
+    gridVisible: gridVisible.value,
+    // 灯光由 lightRig 统一控制，预设不再插第二套灯
+    applyLights: false,
     sky: true,
   })
+  // 环境在灯光/地面就绪后落一次（含动态天空与雨雪）
+  applyWorkbenchEnvironment(timeOfDay.value, weather.value)
   rebuildModel()
   rebuildTrail()
   resize()
@@ -440,7 +480,9 @@ onMounted(() => {
 
 watch(model, rebuildModel, { deep: true })
 watch(() => props.trail, rebuildTrail, { deep: true })
-watch(preset, (value) => enhancement?.setPreset(value))
+watch([timeOfDay, weather], ([time, weatherValue]) => {
+  applyWorkbenchEnvironment(time, weatherValue)
+})
 watch(gridVisible, (value) => enhancement?.setGridVisible(value))
 
 onBeforeUnmount(() => {
@@ -467,6 +509,12 @@ onBeforeUnmount(() => {
   renderer = null
   threeScene = null
   camera = null
+  groundMesh = null
+  lightRig.ambient = null
+  lightRig.hemisphere = null
+  lightRig.sun = null
+  lightRig.fill = null
+  lightRig.rim = null
   controls = null
   objectGroup = null
   targetGroup = null

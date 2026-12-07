@@ -29,7 +29,7 @@ import {
 } from '../config/scenePresentation'
 import { boundsFromPoints, fitCameraToContent } from '../config/sceneFraming'
 import { createGroundMaterial } from '../utils/groundMaterial'
-import { loadEnvironmentScene, type EnvironmentSceneId } from '../utils/environmentScene'
+
 import { normalizeSceneCamera } from '../utils/sceneCamera'
 import { buildModelCollisionGeometry } from '../utils/modelCollision'
 import type {
@@ -191,8 +191,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
   let groundRigidBody: RigidBody | null = null
   let gridHelper: THREE.Object3D | null = null
   let groundTextures: THREE.Texture[] = []
-  let environmentScene: THREE.Group | null = null
-  const environmentSceneId: EnvironmentSceneId = 'city-street'
+
   let sunLight: THREE.DirectionalLight | null = null
   // 环境与灯光面板要实时改的灯：主光之外的几盏在这里留引用
   let ambientLight: THREE.AmbientLight | null = null
@@ -279,8 +278,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
 
       // 环境要在地面建好之后应用：地面颜色/粗糙度也归环境管
       applyEnvironment(store.environment)
-      // 默认环境场景（城市街道）作为背景；失败不阻断编辑
-      await loadDefaultEnvironmentScene(environmentSceneId, currentWorldSize)
+
 
       // 绑定事件
       bindEvents()
@@ -512,41 +510,6 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     physicsWorld.createCollider(groundColliderDesc, groundRigidBody)
   }
 
-  /** 释放默认环境场景（背景是增强，不参与物理） */
-  const disposeEnvironmentScene = (): void => {
-    if (!environmentScene || !scene) return
-    scene.remove(environmentScene)
-    environmentScene.traverse((object) => {
-      if (object instanceof THREE.Mesh) {
-        object.geometry?.dispose()
-        const materials = Array.isArray(object.material) ? object.material : [object.material]
-        materials.forEach((material) => material?.dispose())
-      }
-    })
-    environmentScene = null
-  }
-
-  /** 加载默认环境场景：城市街道/森林作为背景，失败时保持空场景 */
-  const loadDefaultEnvironmentScene = async (
-    id: EnvironmentSceneId,
-    size: number,
-  ): Promise<void> => {
-    if (!scene) return
-    try {
-      const next = await loadEnvironmentScene(id, size)
-      if (!scene) {
-        next.traverse((object) => {
-          if (object instanceof THREE.Mesh) object.geometry?.dispose()
-        })
-        return
-      }
-      disposeEnvironmentScene()
-      environmentScene = next
-      scene.add(next)
-    } catch {
-      // 背景是增强，不是前置依赖：资产不可用就保持空场景
-    }
-  }
 
   /**
    * 切换场地边长：重建网格、阴影范围、可见地面与物理地面。
@@ -577,8 +540,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     createGround(size)
     // 地面重建后重新应用环境：地面颜色/粗糙度、雾距、太阳距离与阴影范围都按新场地走
     applyEnvironment(store.environment)
-    // 背景场景也按新场地尺寸重建
-    void loadDefaultEnvironmentScene(environmentSceneId, size)
+
     return true
   }
 
@@ -1707,7 +1669,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     hemisphereLight = null
     fillLight = null
     rimLight = null
-    disposeEnvironmentScene()
+
     if (scene) {
       scene.clear()
       scene = null

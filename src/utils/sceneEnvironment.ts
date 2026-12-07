@@ -135,6 +135,7 @@ export const SCENE_WEATHER_PRESETS: ReadonlyArray<{
   { id: 'overcast', name: '阴', description: '几乎无直射光，环境光托底' },
   { id: 'rain', name: '雨', description: '灰暗天空、浓雾、地面更光滑' },
   { id: 'fog', name: '雾', description: '低能见度，远场提前退场' },
+  { id: 'snow', name: '雪', description: '白色天空、积雪地面与慢速飘雪' },
 ]
 
 const TIME_VALUES: Record<SceneTimeOfDay, ResolvedSceneEnvironment> = {
@@ -292,6 +293,26 @@ const applyWeather = (
       fogNear: 16,
       fogFar: 70,
       groundRoughness: 0.6,
+    }
+  }
+
+  if (weather === 'snow') {
+    return {
+      ...base,
+      weather,
+      sunIntensity: base.sunIntensity * 0.3,
+      ambientIntensity: base.ambientIntensity + 0.18,
+      fillIntensity: base.fillIntensity + 0.12,
+      rimIntensity: base.rimIntensity * 0.5,
+      hemisphereIntensity: base.hemisphereIntensity * 0.95,
+      shadowIntensity: base.shadowIntensity * 0.15,
+      skyTop: scaleHex('#8a949c', brightness),
+      skyBottom: scaleHex('#4a555e', brightness),
+      fogColor: scaleHex('#8a949c', brightness),
+      fogNear: 14,
+      fogFar: 60,
+      groundColor: '#8a949c',
+      groundRoughness: 0.95,
     }
   }
 

@@ -160,7 +160,7 @@ export type SceneEnvironmentPreset = 'neutral' | 'studio' | 'night'
 export type SceneTimeOfDay = 'dawn' | 'noon' | 'dusk' | 'night'
 
 /** 天气：决定直射光占比、雾、地面与阴影强度 */
-export type SceneWeather = 'clear' | 'cloudy' | 'overcast' | 'rain' | 'fog'
+export type SceneWeather = 'clear' | 'cloudy' | 'overcast' | 'rain' | 'fog' | 'snow'
 
 /**
  * 场景的环境与灯光。
@@ -176,7 +176,7 @@ export interface SceneEnvironment {
   preset?: SceneEnvironmentPreset
   /** 时段（清晨 / 正午 / 黄昏 / 夜晚） */
   timeOfDay?: SceneTimeOfDay
-  /** 天气（晴 / 多云 / 阴 / 雨 / 雾） */
+  /** 天气（晴 / 多云 / 阴 / 雨 / 雾 / 雪） */
   weather?: SceneWeather
   /** 太阳方位角（度，0~360）：0 指向 +Z，顺时针增加 */
   sunAzimuth?: number

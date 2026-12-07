@@ -27,7 +27,7 @@ describe('EnvironmentPanel', () => {
     wrapper.unmount()
   })
 
-  it('默认折叠；展开后显示四个时段、五种天气、五根滑杆与重置按钮', async () => {
+  it('默认折叠；展开后显示四个时段、六种天气、五根滑杆与重置按钮', async () => {
     // v-show 的折叠态用内联 display 判断（jsdom 对脱离文档的节点不重算 computed style）
     expect(wrapper.find<HTMLElement>('.env-body').element.style.display).toBe('none')
 
@@ -35,7 +35,7 @@ describe('EnvironmentPanel', () => {
 
     expect(wrapper.find<HTMLElement>('.env-body').element.style.display).toBe('')
     expect(wrapper.findAll('.env-preset')).toHaveLength(4)
-    expect(wrapper.findAll('.env-weather-btn')).toHaveLength(5)
+    expect(wrapper.findAll('.env-weather-btn')).toHaveLength(6)
     expect(wrapper.findAll('.env-slider')).toHaveLength(5)
     expect(wrapper.find('.env-reset').exists()).toBe(true)
   })
