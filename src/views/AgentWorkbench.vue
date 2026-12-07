@@ -33,7 +33,7 @@
       <span v-else class="toolbar-hint">
         Gym 会话式环境：建会话 → 发动作 → 看审计流。会话是内存态，后端重启即清空；记忆按 owner 分区，可从审计提炼失败模式。
       </span>
-      <button type="button" class="toolbar-action" @click="batchDialogOpen = true">
+      <button type="button" class="toolbar-action" @click="router.push('/ai-lab/evaluation')">
         批量评测
       </button>
       <span v-if="backendOffline" class="toolbar-status offline">后端不在，功能暂不可用</span>
@@ -105,7 +105,7 @@
       </div>
     </div>
 
-    <BatchEvaluationDialog v-if="batchDialogOpen" @close="batchDialogOpen = false" />
+
   </div>
 </template>
 
@@ -118,10 +118,11 @@ import WorkbenchViewport from '@/components/workbench/WorkbenchViewport.vue'
 import WorkbenchStepDetail from '@/components/workbench/WorkbenchStepDetail.vue'
 import MemoryPanel from '@/components/workbench/MemoryPanel.vue'
 import KnowledgePanel from '@/components/workbench/KnowledgePanel.vue'
-import BatchEvaluationDialog from '@/components/workbench/BatchEvaluationDialog.vue'
+import { useRouter } from 'vue-router'
 import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
 
 const store = useGymWorkbenchStore()
+const router = useRouter()
 
 /** 收起步详情：取消选中那一行，视口回到跟随最新 */
 const deselectStep = (): void => {
@@ -134,8 +135,6 @@ const retrySnapshot = (): void => {
   if (row && store.currentSessionId) void store.retryStepSnapshot(store.currentSessionId, row)
 }
 
-/** 批量评测弹窗开关（弹窗内部自己管理套件/结果状态） */
-const batchDialogOpen = ref(false)
 
 /** 右栏下部页签：记忆 / 资料（两者都按 owner 隔离，互不依赖） */
 const sideTab = ref<'memory' | 'knowledge'>('memory')

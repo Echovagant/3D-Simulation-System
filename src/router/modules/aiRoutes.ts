@@ -34,6 +34,17 @@ const aiRoutes: RouteRecordRaw[] = [
           description: 'Gym 会话式环境的 Agent 执行面：会话、动作执行与审计流',
           requiresAuth: false
         }
+      },
+      {
+        // 批量评测升为页面级：独立 URL，可刷新、可分享、可新开标签页
+        path: 'evaluation',
+        name: 'AiLabEvaluation',
+        component: () => import('@/views/GymEvaluation.vue'),
+        meta: {
+          title: '3D仿真系统 - AI实验室 - 批量评测',
+          description: '任务套件 × 策略的批量评测（页面级）',
+          requiresAuth: false
+        }
       }
     ]
   },

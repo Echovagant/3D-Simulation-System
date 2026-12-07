@@ -12,6 +12,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import AgentWorkbench from './AgentWorkbench.vue'
 import { useGymWorkbenchStore, AUDIT_POLL_INTERVAL_MS } from '@/stores/gymWorkbenchStore'
 
+// 工作台用 useRouter 跳「页面级批量评测」：只替换 useRouter，useRoute 等保持原样
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return { ...actual, useRouter: vi.fn() }
+})
+
 const jsonResponse = (body: unknown, status = 200): Response =>
   ({
     ok: status >= 200 && status < 300,
@@ -102,9 +108,14 @@ describe('AgentWorkbench 页面', () => {
     wrapper.unmount()
   })
 
-  it('工具栏「批量评测」打开弹窗，关闭后卸载', async () => {
+  it('工具栏「批量评测」跳转到页面级评测（不再是弹窗）', async () => {
     localStorage.clear()
     installFetch()
+    const push = vi.fn()
+    // 页面级路由：点按钮不再是开 overlay，而是跳 /ai-lab/evaluation
+    const { useRouter } = await import('vue-router')
+    vi.mocked(useRouter).mockReturnValue({ push } as never)
+
     const wrapper = mount(AgentWorkbench, { attachTo: document.body })
     await flushPromises()
 
@@ -113,14 +124,10 @@ describe('AgentWorkbench 页面', () => {
       .find((button) => button.text() === '批量评测')
     expect(openButton).toBeDefined()
     await openButton!.trigger('click')
-    await flushPromises()
 
-    expect(wrapper.find('[aria-label="批量评测"]').exists()).toBe(true)
-
-    await wrapper.find('[aria-label="关闭"]').trigger('click')
-    await wrapper.vm.$nextTick()
+    expect(push).toHaveBeenCalledWith('/ai-lab/evaluation')
+    // 不再挂 overlay 弹窗
     expect(wrapper.find('[aria-label="批量评测"]').exists()).toBe(false)
-
     wrapper.unmount()
   })
 

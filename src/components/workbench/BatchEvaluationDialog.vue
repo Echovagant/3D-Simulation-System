@@ -1,6 +1,12 @@
 <template>
-  <div class="bev-backdrop" @click.self="close">
-    <div class="bev-dialog" role="dialog" aria-modal="true" aria-label="批量评测">
+  <div :class="page ? 'bev-page' : 'bev-backdrop'" @click.self="close">
+    <div
+      class="bev-dialog"
+      :class="{ 'bev-dialog-page': page }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="批量评测"
+    >
       <header class="bev-header">
         <div class="bev-header-text">
           <h3 class="bev-title">批量评测</h3>
@@ -650,7 +656,16 @@ import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
 import WorkbenchTrail from './WorkbenchTrail.vue'
 import { useLlmStore } from '@/stores/llmStore'
 
+const props = defineProps<{
+  /** 页面模式（/ai-lab/evaluation）：不再 overlay，整页铺开；缺省是弹窗 */
+  page?: boolean
+}>()
+
 const emit = defineEmits<{ (e: 'close'): void }>()
+
+/** page = true 时以独立页面铺开（/ai-lab/evaluation），不再是 overlay 弹窗 */
+
+const page = props.page === true
 
 const evaluation = useGymEvaluationStore()
 const workbench = useGymWorkbenchStore()
@@ -1612,6 +1627,9 @@ const runEvaluation = async (): Promise<void> => {
           target: { x: task.target.x, z: task.target.z },
           maxSteps: task.maxSteps,
           ...(task.params ? { params: task.params } : {}),
+          // 停损配置一起提交：缺省就不带（后端用全局 GOAL_RADIUS / 不启用停损）
+          ...(task.goalRadius ? { goalRadius: task.goalRadius } : {}),
+          ...(task.stallLimit ? { stallLimit: task.stallLimit } : {}),
         })),
       },
       policies,
@@ -1674,6 +1692,37 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-panel);
+}
+
+/* 页面模式（/ai-lab/evaluation）：不再 overlay，整页铺开、高度随内容 */
+.bev-page {
+  min-height: 100%;
+  background: var(--bg-1);
+}
+
+.bev-dialog-page {
+  width: 100%;
+  max-height: none;
+  min-height: 100vh;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 页面模式（评测升为页面级）：没有 overlay，整页铺开，高度随内容而不是 90vh */
+.bev-page {
+  min-height: 100%;
+  background: var(--bg-1);
+}
+
+.bev-dialog-page {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
 }
 
 .bev-header {

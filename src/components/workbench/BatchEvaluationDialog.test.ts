@@ -368,6 +368,60 @@ describe('BatchEvaluationDialog', () => {
     wrapper.unmount()
   })
 
+  it('提交评测时带上停损配置（goalRadius / stallLimit）', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      const method = init?.method ?? 'GET'
+      if (path === '/api/gym/sessions') return jsonResponse([])
+      if (path === '/api/gym/evaluations' && method === 'POST') {
+        return jsonResponse({ jobId: 'job-1' }, 201)
+      }
+      if (path === '/api/gym/evaluations/job-1') {
+        return jsonResponse({
+          jobId: 'job-1',
+          status: 'succeeded',
+          total: 1,
+          done: 1,
+          error: null,
+          label: null,
+          createdAt: '2026-12-07T00:00:00Z',
+        })
+      }
+      if (path === '/api/gym/evaluations/job-1/results') {
+        return jsonResponse({
+          runs: [],
+          summary: { totalRuns: 0, succeededRuns: 0, successRate: 0, policies: [] },
+        })
+      }
+      return jsonResponse(
+        { error: { code: 'http_error', message: `意外路径 ${path}`, detail: null } },
+        500,
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const pinia = createPinia()
+    seedSuite(pinia)
+    const evaluation = useGymEvaluationStore()
+    const suite = evaluation.currentSuite!
+    evaluation.updateTask(suite.id, { ...suite.tasks[0], goalRadius: 2.5, stallLimit: 4 })
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+    await wrapper.find('.bev-run-btn').trigger('click')
+    await flushPromises()
+
+    const submit = fetchMock.mock.calls.find(
+      ([input, init]) =>
+        String(input).includes('/api/gym/evaluations') && init?.method === 'POST',
+    )
+    const body = JSON.parse(String(submit?.[1]?.body)) as {
+      suite: { tasks: Array<{ goalRadius?: number; stallLimit?: number }> }
+    }
+    expect(body.suite.tasks[0].goalRadius).toBe(2.5)
+    expect(body.suite.tasks[0].stallLimit).toBe(4)
+    wrapper.unmount()
+  })
+
   it('在视口里回放：选中这次 run 的会话并关掉弹窗（会话销毁也能画）', async () => {
     installOnlineFetch()
     const pinia = createPinia()
