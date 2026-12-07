@@ -519,6 +519,7 @@ import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
 import { createGroundMaterial, type GroundMaterialSet } from '@/utils/groundMaterial'
+import { loadEnvironmentScene } from '@/utils/environmentScene'
 import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import { loadGlbModel } from '@/utils/glbLoader'
 
@@ -613,6 +614,8 @@ const selectedPhysicsRestitution = ref(0.2)
  */
 const worldSize = ref<SceneWorldSize>(20)
 let gridHelper: THREE.Object3D | null = null
+/** 默认环境背景（森林/城市街道），只做视觉背景，不参与物理 */
+let environmentScene: THREE.Group | null = null
 
 /** 环境灯光引用：与编辑器共用同一套应用逻辑 */
 const labLights: SceneEnvironmentLightRig = {
@@ -890,6 +893,35 @@ const labGroundOptions = () => {
 }
 
 /** 重建网格：场地切换时网格必须与地面同尺寸 */
+/** 释放默认环境背景 */
+const disposeEnvironmentScene = () => {
+  if (!environmentScene || !scene) return
+  scene.remove(environmentScene)
+  environmentScene.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      object.geometry?.dispose()
+      const materials = Array.isArray(object.material) ? object.material : [object.material]
+      materials.forEach((material) => material?.dispose())
+    }
+  })
+  environmentScene = null
+}
+
+/** 加载默认环境背景：森林/城市街道，失败保持空场景 */
+const loadLabEnvironmentScene = async (): Promise<void> => {
+  if (!scene) return
+  try {
+    const next = await loadEnvironmentScene('forest', worldSize.value)
+    if (!scene) return
+    disposeEnvironmentScene()
+    environmentScene = next
+    scene.add(next)
+    needsRender = true
+  } catch {
+    // 背景是增强，不阻断仿真
+  }
+}
+
 const rebuildLabGrid = (size = worldSize.value) => {
   if (!scene) return
   if (gridHelper) {
@@ -902,6 +934,8 @@ const rebuildLabGrid = (size = worldSize.value) => {
   }
   gridHelper = createGrid(size)
   scene.add(gridHelper)
+  // 场地尺寸变了，背景也按新尺寸重建
+  void loadLabEnvironmentScene()
 }
 
 /** 按场地边长取景：20 用既有 labFraming，40/60 等比后退 */
@@ -1995,6 +2029,8 @@ const createDemoScene = () => {
   // 资产可用时把基础几何体换成更有细节的 GLB 模型；
   // 保留物体名称、位置与物理属性，加载失败就保留基础几何体
   void replaceDemoWithGlb()
+  // 森林背景作为默认空间环境；失败保持空场景
+  void loadLabEnvironmentScene()
 }
 
 /** 默认演示的 GLB 替换：只换外观，不改物体名称/位置/物理属性 */
@@ -2388,6 +2424,8 @@ onUnmounted(() => {
   viewportResizeObserver?.disconnect()
   viewportResizeObserver = null
 
+  // 释放默认环境背景
+  disposeEnvironmentScene()
   // 释放场景里的几何体与材质
   if (scene) {
     clearPhysicsObjects()

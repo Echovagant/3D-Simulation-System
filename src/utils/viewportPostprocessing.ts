@@ -14,6 +14,43 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
 import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { VignetteShader } from 'three/examples/jsm/shaders/VignetteShader.js'
+
+/** ThingJS 的 colorCorrection 对应：亮度/对比度/饱和度/gamma 的轻量调色 */
+const ColorCorrectionShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    brightness: { value: 0 },
+    contrast: { value: 1.05 },
+    saturation: { value: 1.05 },
+    gamma: { value: 1 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float brightness;
+    uniform float contrast;
+    uniform float saturation;
+    uniform float gamma;
+    varying vec2 vUv;
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      color.rgb = (color.rgb - 0.5) * contrast + 0.5 + brightness;
+      float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+      color.rgb = mix(vec3(luma), color.rgb, saturation);
+      color.rgb = pow(max(color.rgb, vec3(0.0)), vec3(1.0 / max(gamma, 0.001)));
+      gl_FragColor = color;
+    }
+  `,
+}
 
 export interface PostprocessingOptions {
   /** SMAA 抗锯齿；默认 true */
@@ -25,6 +62,21 @@ export interface PostprocessingOptions {
   /** SSAO 最小/最大距离，控制暗部范围 */
   ssaoMinDistance?: number
   ssaoMaxDistance?: number
+  /** 轻色彩校正；默认 false */
+  colorCorrection?: boolean
+  /** 轻暗角；默认 false */
+  vignetting?: boolean
+  /** 轻 Bloom；默认 false */
+  bloom?: boolean
+  bloomStrength?: number
+  bloomRadius?: number
+  bloomThreshold?: number
+  brightness?: number
+  contrast?: number
+  saturation?: number
+  gamma?: number
+  vignetteOffset?: number
+  vignetteDarkness?: number
 }
 
 export interface PostprocessingHandle {
@@ -56,6 +108,35 @@ export const createPostprocessing = (
       composer.addPass(ssaoPass)
     }
 
+    let bloomPass: UnrealBloomPass | null = null
+    if (options.bloom) {
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(window.innerWidth, window.innerHeight),
+        options.bloomStrength ?? 0.22,
+        options.bloomRadius ?? 0.4,
+        options.bloomThreshold ?? 0.85,
+      )
+      composer.addPass(bloomPass)
+    }
+
+    let colorPass: ShaderPass | null = null
+    if (options.colorCorrection) {
+      colorPass = new ShaderPass(ColorCorrectionShader)
+      colorPass.uniforms.brightness.value = options.brightness ?? 0
+      colorPass.uniforms.contrast.value = options.contrast ?? 1.05
+      colorPass.uniforms.saturation.value = options.saturation ?? 1.05
+      colorPass.uniforms.gamma.value = options.gamma ?? 1
+      composer.addPass(colorPass)
+    }
+
+    let vignettePass: ShaderPass | null = null
+    if (options.vignetting) {
+      vignettePass = new ShaderPass(VignetteShader)
+      vignettePass.uniforms.offset.value = options.vignetteOffset ?? 0.3
+      vignettePass.uniforms.darkness.value = options.vignetteDarkness ?? 1
+      composer.addPass(vignettePass)
+    }
+
     let smaaPass: SMAAPass | null = null
     if (options.smaa !== false) {
       smaaPass = new SMAAPass()
@@ -71,6 +152,7 @@ export const createPostprocessing = (
       setSize: (width, height) => {
         composer.setSize(width, height)
         ssaoPass?.setSize(width, height)
+        bloomPass?.setSize(width, height)
       },
       setOptions: (next) => {
         if (ssaoPass) {
@@ -78,6 +160,9 @@ export const createPostprocessing = (
           if (next.ssaoKernelRadius !== undefined) ssaoPass.kernelRadius = next.ssaoKernelRadius
         }
         if (smaaPass) smaaPass.enabled = next.smaa ?? smaaPass.enabled
+        if (bloomPass) bloomPass.enabled = next.bloom ?? bloomPass.enabled
+        if (colorPass) colorPass.enabled = next.colorCorrection ?? colorPass.enabled
+        if (vignettePass) vignettePass.enabled = next.vignetting ?? vignettePass.enabled
       },
       dispose: () => {
         composer.dispose()

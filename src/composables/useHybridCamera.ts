@@ -9,7 +9,7 @@
  * - 切换模式只改相机，不碰场景内容与物理。
  */
 import * as THREE from 'three'
-import { onMounted, onUnmounted, ref, type Ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls'
 
 export type ViewMode = 'orbit' | 'first' | 'third'
@@ -42,8 +42,16 @@ export const useHybridCamera = (options: HybridCameraOptions): HybridCamera => {
   const smoothedTarget = new THREE.Vector3()
   const raycaster = new THREE.Raycaster()
 
+  /** 下拉/按钮/输入框上的 pointerdown 不能被视角拖拽拦截，否则选不了视角 */
+  const isInteractiveTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof HTMLElement)) return false
+    return Boolean(
+      target.closest('[data-camera-ui], .ai-view-mode-overlay, select, button, input, label, a'),
+    )
+  }
+
   const onPointerDown = (event: PointerEvent): void => {
-    if (mode.value === 'orbit' || event.button !== 0) return
+    if (mode.value === 'orbit' || event.button !== 0 || isInteractiveTarget(event.target)) return
     dragging = true
     lastX = event.clientX
     lastY = event.clientY
@@ -52,6 +60,11 @@ export const useHybridCamera = (options: HybridCameraOptions): HybridCamera => {
 
   const onPointerMove = (event: PointerEvent): void => {
     if (!dragging) return
+    // pointerup 可能落在窗口外收不到：左键已经松开就结束拖拽
+    if ((event.buttons & 1) === 0) {
+      dragging = false
+      return
+    }
     const dx = event.clientX - lastX
     const dy = event.clientY - lastY
     lastX = event.clientX
@@ -64,20 +77,25 @@ export const useHybridCamera = (options: HybridCameraOptions): HybridCamera => {
     dragging = false
   }
 
-  const attach = (): void => {
-    const element = options.domElement.value
-    if (!element) return
-    element.addEventListener('pointerdown', onPointerDown)
+  // 容器 ref 在 setup 时可能还没挂载：watch 到真实 DOM 后再绑定 pointerdown。
+  // pointermove/up 挂 window，鼠标拖出视口也还能继续旋转。
+  watch(
+    options.domElement,
+    (element, previous) => {
+      previous?.removeEventListener('pointerdown', onPointerDown)
+      element?.addEventListener('pointerdown', onPointerDown)
+    },
+    { immediate: true, flush: 'post' },
+  )
+  onMounted(() => {
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerup', onPointerUp)
-  }
-
-  const detach = (): void => {
-    const element = options.domElement.value
-    element?.removeEventListener('pointerdown', onPointerDown)
+  })
+  onUnmounted(() => {
+    options.domElement.value?.removeEventListener('pointerdown', onPointerDown)
     window.removeEventListener('pointermove', onPointerMove)
     window.removeEventListener('pointerup', onPointerUp)
-  }
+  })
 
   const setMode = (next: ViewMode): void => {
     const camera = options.camera.value
@@ -157,8 +175,6 @@ export const useHybridCamera = (options: HybridCameraOptions): HybridCamera => {
     setMode('orbit')
   }
 
-  onMounted(attach)
-  onUnmounted(detach)
 
   return { mode, setMode, update, reset }
 }

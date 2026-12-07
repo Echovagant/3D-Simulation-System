@@ -44,6 +44,12 @@ export interface RenderQualityPreset {
   ssao: boolean
   /** SMAA 抗锯齿 */
   smaa: boolean
+  /** 轻色彩校正（对比度/饱和度/gamma） */
+  colorCorrection: boolean
+  /** 轻暗角 */
+  vignetting: boolean
+  /** 轻 Bloom，只让高光/光源溢出 */
+  bloom: boolean
   /** 材质档位：金属度/粗糙度是否按用途细分 */
   detailedMaterials: boolean
 }
@@ -59,6 +65,9 @@ export const RENDER_QUALITY_PRESETS: Record<RenderQualityLevel, RenderQualityPre
     contactShadows: false,
     ssao: false,
     smaa: false,
+    colorCorrection: false,
+    vignetting: false,
+    bloom: false,
     detailedMaterials: false,
   },
   medium: {
@@ -71,6 +80,9 @@ export const RENDER_QUALITY_PRESETS: Record<RenderQualityLevel, RenderQualityPre
     contactShadows: true,
     ssao: false,
     smaa: true,
+    colorCorrection: true,
+    vignetting: true,
+    bloom: false,
     detailedMaterials: true,
   },
   high: {
@@ -83,6 +95,9 @@ export const RENDER_QUALITY_PRESETS: Record<RenderQualityLevel, RenderQualityPre
     contactShadows: true,
     ssao: true,
     smaa: true,
+    colorCorrection: true,
+    vignetting: true,
+    bloom: true,
     detailedMaterials: true,
   },
 }

@@ -104,6 +104,9 @@ export const enhanceViewport = async (
   const post = createPostprocessing(renderer, scene, camera, {
     smaa: preset.smaa,
     ssao: preset.ssao,
+    colorCorrection: preset.colorCorrection,
+    vignetting: preset.vignetting,
+    bloom: preset.bloom,
     ...options.postprocessing,
   })
 
@@ -112,7 +115,13 @@ export const enhanceViewport = async (
     setSize: (width, height) => post.setSize(width, height),
     setQuality: (level) => {
       const next = RENDER_QUALITY_PRESETS[level]
-      post.setOptions({ smaa: next.smaa, ssao: next.ssao })
+      post.setOptions({
+        smaa: next.smaa,
+        ssao: next.ssao,
+        colorCorrection: next.colorCorrection,
+        vignetting: next.vignetting,
+        bloom: next.bloom,
+      })
     },
     setPreset: (presetId) => {
       currentPreset = presetId
