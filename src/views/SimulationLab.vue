@@ -521,7 +521,7 @@ import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhan
 import { createGroundMaterial, type GroundMaterialSet } from '@/utils/groundMaterial'
 import { loadEnvironmentScene } from '@/utils/environmentScene'
 import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
-import { loadGlbModel } from '@/utils/glbLoader'
+import { loadGlbModel, loadGlbModelWithAnimations } from '@/utils/glbLoader'
 
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
 import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
@@ -616,6 +616,8 @@ const worldSize = ref<SceneWorldSize>(20)
 let gridHelper: THREE.Object3D | null = null
 /** 默认环境背景（森林/城市街道），只做视觉背景，不参与物理 */
 let environmentScene: THREE.Group | null = null
+/** 默认演示里的角色动画（robot.glb 的 idle/walk...） */
+const characterMixers: THREE.AnimationMixer[] = []
 
 /** 环境灯光引用：与编辑器共用同一套应用逻辑 */
 const labLights: SceneEnvironmentLightRig = {
@@ -1030,6 +1032,8 @@ const applyLabWeather = (weather: (typeof SCENE_WEATHER_PRESETS)[number]['id']) 
 // 渲染循环
 const render = () => {
   if (!renderer || !scene || !camera) return
+  // 角色动画：默认演示里的机器人播放 idle；暂停仿真时也保持待机动画
+  characterMixers.forEach((mixer) => mixer.update(1 / 60))
 
   // 页面在后台时暂停推进：既省 GPU，也避免回来时一次性补太多物理步
   if (document.hidden) {
@@ -2036,6 +2040,8 @@ const createDemoScene = () => {
 /** 默认演示的 GLB 替换：只换外观，不改物体名称/位置/物理属性 */
 const replaceDemoWithGlb = async (): Promise<void> => {
   if (!scene) return
+  characterMixers.forEach((mixer) => mixer.stopAllAction())
+  characterMixers.length = 0
   const replacements = [
     { url: '/assets/models/characters/robot.glb', name: '演示立方体' },
     { url: '/assets/models/characters/drone.glb', name: '演示球体' },
@@ -2043,7 +2049,10 @@ const replaceDemoWithGlb = async (): Promise<void> => {
   ]
   for (const item of replacements) {
     try {
-      const model = await loadGlbModel(item.url)
+      const loaded = item.url.includes('robot')
+        ? await loadGlbModelWithAnimations(item.url)
+        : null
+      const model = loaded?.scene ?? (await loadGlbModel(item.url))
       if (labDisposed) return
       const target = scene.getObjectByName(item.name)
       if (!target) continue
@@ -2055,6 +2064,12 @@ const replaceDemoWithGlb = async (): Promise<void> => {
       })
       scene.remove(target)
       scene.add(model)
+      if (loaded && loaded.animations.length > 0) {
+        const mixer = new THREE.AnimationMixer(model)
+        const clip = loaded.animations.find((item) => item.name === 'idle') ?? loaded.animations[0]
+        mixer.clipAction(clip).play()
+        characterMixers.push(mixer)
+      }
       needsRender = true
     } catch {
       // 资产不可用就保留基础几何体，不阻断演示
@@ -2426,6 +2441,9 @@ onUnmounted(() => {
 
   // 释放默认环境背景
   disposeEnvironmentScene()
+  // 停止并释放角色动画
+  characterMixers.forEach((mixer) => mixer.stopAllAction())
+  characterMixers.length = 0
   // 释放场景里的几何体与材质
   if (scene) {
     clearPhysicsObjects()
