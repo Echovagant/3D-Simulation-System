@@ -58,6 +58,20 @@ export interface GymBatchAction {
 export type GymStepSourceKind = 'manual' | 'llm' | 'rule'
 
 /**
+ * 这一步为什么没听模型的（后端 `llm_failures.reason` 的形状）。
+ * `kind` 给程序判（配额 / Key / 网络 / 厂商 / 解析……），`label` 是后端的一句白话，
+ * `message` 是厂商原话（脱敏）或更具体的说明。界面用同一套口径翻成「为什么、怎么办」。
+ */
+export interface GymFallbackReason {
+  kind: string
+  label?: string | null
+  message?: string | null
+  statusCode?: number | null
+  providerId?: string | null
+  model?: string | null
+}
+
+/**
  * 动作来源：这一步的力是谁定的。随 step 请求带上，写进审计行，只做留档。
  * 明细字段有就带：LLM 写模型、服务商、提示词版本、是否被收窄、用量与原话；
  * 评测写策略 id 与任务号。
@@ -74,6 +88,8 @@ export interface GymStepSource {
   clampedFrom?: { x: number; z: number }
   /** 这一步没听模型的：LLM 失败或降级后按规则算 */
   fallback?: boolean
+  /** 为什么没听模型的（配额 / Key / 网络 / 厂商 / 解析……）；只有回落的步才带 */
+  fallbackReason?: GymFallbackReason | null
   /** 这一步没重新问模型，沿用上一次决策的力 */
   reused?: boolean
   /** 这一步的力是不是模型本次出的（评测的 LLM 策略每 N 步才问一次） */

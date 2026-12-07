@@ -259,6 +259,76 @@ describe('BatchEvaluationDialog', () => {
     wrapper.unmount()
   })
 
+  it('提交前自检：Key 被口令锁住、额度用完，都在 LLM 策略旁写明原因', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/gym/sessions') return jsonResponse([])
+      if (path === '/api/llm/keys') {
+        return jsonResponse([
+          { providerId: 'minimax', configured: true, workerLocked: true },
+          { providerId: 'deepseek', configured: false, workerLocked: false },
+        ])
+      }
+      if (path === '/api/llm/quota') {
+        return jsonResponse({ limit: 20, used: 20, remaining: 0, resetAt: '2026-12-08T00:00:00Z' })
+      }
+      return jsonResponse(
+        { error: { code: 'http_error', message: `意外路径 ${path}`, detail: null } },
+        500,
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const pinia = createPinia()
+    seedSuite(pinia)
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const warnings = wrapper
+      .findAll('[data-test="llm-precheck-warning"]')
+      .map((item) => item.text())
+    expect(warnings).toHaveLength(2)
+    expect(warnings[0]).toContain('口令加密')
+    expect(warnings[0]).toContain('BACKEND_LLM_KEY_MASTER_KEY')
+    expect(warnings[1]).toContain('额度已用完')
+    // 配了 Key：LLM 策略可勾，但原因写在旁边，不是跑完才发现全回落
+    expect(wrapper.find('[data-test="llm-unavailable"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('LLM 结果带回落原因：按次数写成「厂商拒绝 ×5 · 已降级 ×3」', async () => {
+    installOnlineFetch()
+    const pinia = createPinia()
+    seedSuite(pinia)
+    const evaluation = useGymEvaluationStore()
+    evaluation.lastResults = [
+      {
+        taskId: 'task-1',
+        taskName: '任务 1',
+        policyId: 'llm',
+        success: false,
+        steps: 8,
+        totalReward: 0,
+        wallClockMs: 100,
+        finalDistance: 1.2,
+        error: null,
+        llmCalls: 2,
+        fallbackSteps: 8,
+        fallbackRate: 1,
+        fallbackReasons: { degraded: 3, upstream_rejected: 5 },
+      },
+    ]
+    evaluation.lastSummary = summarizeGymEvalResults(evaluation.lastResults, ['llm'])
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    const reasons = wrapper.find('[data-test="fallback-reasons"]')
+    expect(reasons.exists()).toBe(true)
+    expect(reasons.text()).toBe('回落原因：厂商拒绝 ×5 · 已降级 ×3')
+    wrapper.unmount()
+  })
+
   it('结果行可以回看逐步轨迹：凭 sessionId 拉审计行，轨迹嵌在这一行下面；展开哪一步才取那一步的快照', async () => {
     const trailRow = (id: number, overrides: Record<string, unknown>) => ({
       id,

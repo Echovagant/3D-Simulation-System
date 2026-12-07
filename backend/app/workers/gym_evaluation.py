@@ -24,7 +24,7 @@ from app.db import SessionLocal
 from app.errors import ApiError
 from app.schemas import LlmCompleteRequest, LlmMessage
 from app.services import gym_evaluation_service as evals
-from app.services import gym_llm_policy, gym_service, llm_proxy
+from app.services import gym_llm_policy, gym_service, llm_failures, llm_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ def _llm_step_source(
     哪一种由 usedLlm / fallback / reused 如实标出。模型与服务商记实际应答的那一家
     （故障转移时可能不是请求里点名的）；问模型的那一步才带收窄、token 与原话。
     只要问过模型（成败不论），就带这次请求对应的托管调用记录行号。
+    回落的那一步额外带 ``fallbackReason``：为什么没听模型的（配额 / Key / 网络 /
+    厂商 / 解析……），不再是只有一个 fallback: true 让人猜。
     """
     asked = decision.used_llm
     # 问模型的那一步：出网层报不出是哪家应答时，退到请求里点名的那一家；
@@ -67,6 +69,7 @@ def _llm_step_source(
         "completionTokens": decision.completion_tokens if asked else None,
         "raw": decision.raw if asked else None,
         "callAuditIds": list(decision.audit_ids) or None,
+        "fallbackReason": decision.fallback_reason,
     }
 
 
@@ -108,6 +111,9 @@ def _make_invoke(
                     content="",
                     error=error.message,
                     audit_ids=llm_proxy.audit_ids_from_error(error),
+                    # 出网口把失败种类、厂商状态码与原话一起交回策略层：
+                    # 配额 / Key / 网络 / 厂商拒绝不再只是一句「调用失败」
+                    failure=llm_failures.failure_from_error(error),
                 )
             finally:
                 db.close()
@@ -119,6 +125,7 @@ def _make_invoke(
                 provider_id=response.provider_id,
                 model=response.model,
                 audit_ids=tuple(response.audit_ids),
+                finish_reason=response.finish_reason,
             )
 
         return await asyncio.to_thread(call)
@@ -150,6 +157,9 @@ async def _run_one(
     canceled = False
     last_step: dict[str, Any] | None = None
     state = gym_llm_policy.create_policy_state() if policy == "llm" else None
+    # 每一次回落的原因 × 次数（kind → 次数），随 run 落库：
+    # 评测汇总不再只有「回落率 100%」，看得出每一次是为什么
+    fallback_reasons: dict[str, int] = {}
 
     db = SessionLocal()
     session_id = ""
@@ -213,6 +223,9 @@ async def _run_one(
                         invoke=invoke,
                     )
                     state = decision.state
+                    if decision.fallback and decision.fallback_reason is not None:
+                        kind = str(decision.fallback_reason.get("kind") or "unknown")
+                        fallback_reasons[kind] = fallback_reasons.get(kind, 0) + 1
                     force_x, force_z = decision.action
                     # 决策期间被取消：不再把这一步送出去，直接清理
                     if evals.job_is_canceled(job_id):
@@ -280,6 +293,7 @@ async def _run_one(
             completionTokens=state.completion_tokens,
             fallbackSteps=state.fallback_steps,
             fallbackRate=(state.fallback_steps / steps) if steps > 0 else 0.0,
+            fallbackReasons=dict(fallback_reasons),
             clampedActions=state.clamped_actions,
             budgetExhausted=state.budget_exhausted,
             degradedAtStep=state.degraded_at_step,

@@ -3,8 +3,12 @@ import type { GymObservation, GymStepLogItem } from '@/services/api/gymWorkbench
 import {
   callRecordIds,
   callRecordLines,
+  describeFallbackReason,
   explainCallError,
   explainErrorCode,
+  FAILURE_EXPLANATIONS,
+  fallbackAdvice,
+  fallbackReasonOf,
   observationLines,
   provenanceOfProposal,
   sourceDetailLines,
@@ -365,6 +369,84 @@ describe('trailPoints', () => {
       { x: 0.3, y: 0.04, z: 0 },
       { x: 0.7, y: 0.04, z: 0 },
     ])
+  })
+})
+
+describe('失败原因：每一种都有一句白话与一句怎么办', () => {
+  const rejected = { kind: 'upstream_rejected', statusCode: 401, message: 'login fail…' }
+
+  it('每一类失败都有白话与怎么办；域名解析失败与超时是两句不同的话', () => {
+    const kinds = Object.keys(FAILURE_EXPLANATIONS)
+    expect(kinds.length).toBeGreaterThanOrEqual(18)
+    for (const kind of kinds) {
+      expect(describeFallbackReason({ kind })).toBe(FAILURE_EXPLANATIONS[kind].label)
+      expect(fallbackAdvice({ kind })).toBe(FAILURE_EXPLANATIONS[kind].advice)
+      expect(FAILURE_EXPLANATIONS[kind].advice.length).toBeGreaterThan(0)
+    }
+    expect(describeFallbackReason({ kind: 'dns_failed' })).not.toBe(
+      describeFallbackReason({ kind: 'timeout' }),
+    )
+    expect(explainCallError('upstream_dns_failed')).not.toBe(explainCallError('upstream_timeout'))
+  })
+
+  it('厂商拒绝写成「厂商拒绝（401）：login fail…」，并附一句怎么办', () => {
+    expect(describeFallbackReason(rejected)).toBe('厂商拒绝（401）：login fail…')
+    expect(fallbackAdvice(rejected)).toContain('401')
+    // 没有状态码时不写括号；没有原话时不写冒号
+    expect(describeFallbackReason({ kind: 'rate_limited' })).toBe('厂商限流')
+  })
+
+  it('认不出的种类用后端给的 label，原话照写；怎么办给一句通用的', () => {
+    expect(describeFallbackReason({ kind: 'weird', label: '后端的说法', message: 'x' })).toBe(
+      '后端的说法：x',
+    )
+    expect(fallbackAdvice({ kind: 'weird' })).toContain('调用记录')
+  })
+
+  it('步详情：回落的步写「回落原因 + 怎么办」，旧行没有这两行', () => {
+    const withReason = row(1, {
+      source: 'llm',
+      sourceMeta: { usedLlm: false, fallback: true, reused: false, fallbackReason: rejected },
+    })
+    const lines = sourceDetailLines(withReason)
+    expect(lines).toContainEqual({ label: '回落原因', value: '厂商拒绝（401）：login fail…' })
+    expect(lines.some((line) => line.label === '怎么办')).toBe(true)
+    expect(fallbackReasonOf(withReason)).toEqual(rejected)
+
+    const legacy = row(2, { source: 'llm', sourceMeta: { fallback: true } })
+    expect(sourceDetailLines(legacy).some((line) => line.label === '回落原因')).toBe(false)
+    expect(fallbackReasonOf(legacy)).toBeUndefined()
+  })
+
+  it('调用记录：状态码与原话一起写，附一句怎么办；自动重试的第二次标出来', () => {
+    const record = {
+      id: 7,
+      ts: '2026-12-07T00:00:00',
+      providerId: 'minimax',
+      model: 'm',
+      ok: false,
+      latencyMs: 12,
+      errorCode: 'upstream_client_error',
+      providerStatusCode: 401,
+      providerMessage: 'login fail…',
+      failureKind: 'upstream_rejected',
+      attemptNo: 2,
+    }
+    const lines = callRecordLines(record)
+    expect(lines[0].value).toContain('失败：厂商拒绝（401）：login fail…')
+    expect(lines.some((line) => line.value.includes('401 / 403'))).toBe(true)
+    expect(lines.at(-1)?.value).toContain('第 2 次尝试')
+
+    // 旧行只有粗分类：退回旧口径，不多出「怎么办」与「第几次尝试」
+    const legacy = callRecordLines({
+      ...record,
+      failureKind: null,
+      providerStatusCode: null,
+      providerMessage: null,
+      attemptNo: null,
+    })
+    expect(legacy[0].value).toContain('失败：厂商拒绝了请求')
+    expect(legacy).toHaveLength(2)
   })
 })
 

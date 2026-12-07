@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.errors import ApiError
 from app.schemas import LlmCompleteRequest, LlmCompletionResponse, LlmMessage, LlmUsage
-from app.services import key_vault, llm_audit
+from app.services import key_vault, llm_audit, llm_failures
 
 LlmProtocol = Literal["openai", "anthropic", "gemini"]
 
@@ -299,6 +299,10 @@ class ProviderAttempt:
     error_code: str | None = None
     error_message: str | None = None
     upstream_status: int | None = None
+    # 统一的失败分类（llm_failures.FailureKind）；成功时为 None
+    failure_kind: str | None = None
+    # 同一次请求里对这家厂商的第几次尝试（网络失败自动重试一次时是 2）
+    attempt_no: int = 1
     # 换不换下一家：网络失败 / 429 / 5xx 才换；其它 4xx 是请求本身有问题。
     retryable: bool = False
     # 这次尝试在 llm_call_audit 里的行号；调用方凭它把「一步动作」和「哪次调用」对上
@@ -495,14 +499,6 @@ def _upstream_error_message(response: httpx.Response, secret: str) -> str:
     return _redact(detail, secret)
 
 
-def _error_code_for_status(status_code: int) -> str:
-    if status_code == 429:
-        return "upstream_rate_limited"
-    if status_code >= 500:
-        return "upstream_server_error"
-    return "upstream_client_error"
-
-
 def _is_retryable_status(status_code: int) -> bool:
     """只有 429 与 5xx 值得换一家。其它 4xx 是请求本身的问题。"""
     return status_code == 429 or status_code >= 500
@@ -531,28 +527,33 @@ def _call_provider(
         ) as client:
             response = client.post(url, headers=headers, json=body)
     except httpx.RequestError as exc:
-        # 网络层失败：连不上、超时、DNS 挂了——换一家有用。
+        # 网络层失败：换一家有用。域名解析失败、连不上、超时、证书各记各的——
+        # 以前全混成 upstream_unreachable，看记录分不清是本机 DNS 还是厂商挂了。
+        kind = llm_failures.kind_for_request_error(exc)
         return ProviderAttempt(
             provider_id=provider.id,
             model=model,
             ok=False,
             latency_ms=_elapsed_ms(started),
-            error_code="upstream_unreachable",
+            error_code=llm_failures.error_code_for_kind(kind),
             error_message=_redact(str(exc), key),
+            failure_kind=kind.value,
             retryable=True,
         )
 
     latency_ms = _elapsed_ms(started)
 
     if response.status_code >= 400:
+        kind = llm_failures.kind_for_status(response.status_code)
         return ProviderAttempt(
             provider_id=provider.id,
             model=model,
             ok=False,
             latency_ms=latency_ms,
-            error_code=_error_code_for_status(response.status_code),
+            error_code=llm_failures.error_code_for_kind(kind),
             error_message=_upstream_error_message(response, key),
             upstream_status=response.status_code,
+            failure_kind=kind.value,
             retryable=_is_retryable_status(response.status_code),
         )
 
@@ -564,9 +565,12 @@ def _call_provider(
             model=model,
             ok=False,
             latency_ms=latency_ms,
-            error_code="upstream_invalid_response",
+            error_code=llm_failures.error_code_for_kind(
+                llm_failures.FailureKind.UPSTREAM_INVALID_RESPONSE
+            ),
             error_message="厂商返回的不是合法 JSON",
             upstream_status=response.status_code,
+            failure_kind=llm_failures.FailureKind.UPSTREAM_INVALID_RESPONSE.value,
             retryable=False,
         )
 
@@ -643,6 +647,9 @@ def _attempt_detail(attempt: ProviderAttempt) -> dict[str, Any]:
         "errorCode": attempt.error_code,
         "status": attempt.upstream_status,
         "message": attempt.error_message,
+        # 统一的失败分类与第几次尝试：调用方（worker）据此写回落原因
+        "failureKind": attempt.failure_kind,
+        "attempt": attempt.attempt_no,
         "auditId": attempt.audit_id,
     }
 
@@ -717,48 +724,65 @@ def complete(
             continue
 
         model = payload.model or provider.model
-        attempt = _call_provider(provider, model, messages, max_tokens, plaintext, transport)
-        row = llm_audit.record_attempt(
-            session,
-            owner_token,
-            attempt.provider_id,
-            attempt.model,
-            attempt.ok,
-            attempt.latency_ms,
-            attempt.prompt_tokens,
-            attempt.completion_tokens,
-            attempt.error_code,
-        )
-        attempt.audit_id = row.id
-        attempts.append(attempt)
+        # 网络类失败（解析失败 / 连不上 / 超时 / 证书 / 其它）：同一家先自动重试一次，
+        # 两次各写一行调用记录；两次都失败才换下一家。429 / 5xx 不在此列——
+        # 那是厂商已经在应答，立刻重试只会再打一次同样的墙。
+        retried_network = False
+        while True:
+            attempt = _call_provider(provider, model, messages, max_tokens, plaintext, transport)
+            attempt.attempt_no = 2 if retried_network else 1
+            row = llm_audit.record_attempt(
+                session,
+                owner_token,
+                attempt.provider_id,
+                attempt.model,
+                attempt.ok,
+                attempt.latency_ms,
+                attempt.prompt_tokens,
+                attempt.completion_tokens,
+                attempt.error_code,
+                provider_status_code=attempt.upstream_status,
+                provider_message=attempt.error_message,
+                failure_kind=attempt.failure_kind,
+                attempt_no=attempt.attempt_no,
+            )
+            attempt.audit_id = row.id
+            attempts.append(attempt)
 
-        if attempt.ok:
-            usage = None
-            if attempt.prompt_tokens is not None or attempt.completion_tokens is not None:
-                usage = LlmUsage(
-                    prompt_tokens=attempt.prompt_tokens,
-                    completion_tokens=attempt.completion_tokens,
+            if attempt.ok:
+                usage = None
+                if attempt.prompt_tokens is not None or attempt.completion_tokens is not None:
+                    usage = LlmUsage(
+                        prompt_tokens=attempt.prompt_tokens,
+                        completion_tokens=attempt.completion_tokens,
+                    )
+                return LlmCompletionResponse(
+                    content=attempt.content,
+                    usage=usage,
+                    provider_id=attempt.provider_id,
+                    model=attempt.model,
+                    finish_reason=attempt.finish_reason,
+                    audit_ids=_audit_ids(attempts),
                 )
-            return LlmCompletionResponse(
-                content=attempt.content,
-                usage=usage,
-                provider_id=attempt.provider_id,
-                model=attempt.model,
-                finish_reason=attempt.finish_reason,
-                audit_ids=_audit_ids(attempts),
-            )
 
-        if not attempt.retryable:
-            # 厂商回 4xx（除 429）：请求本身有问题，换家也一样错，不换。
-            raise ApiError(
-                status_code=502,
-                code="llm_upstream_failed",
-                message=f"厂商返回错误：{attempt.provider_id}",
-                detail={
-                    "attempts": [_attempt_detail(attempt)],
-                    "auditIds": _audit_ids(attempts),
-                },
-            )
+            if llm_failures.is_network(attempt.failure_kind) and not retried_network:
+                # 第一次是网络类失败：同一家再试一次，第二次的结果才算数
+                retried_network = True
+                continue
+
+            if not attempt.retryable:
+                # 厂商回 4xx（除 429）：请求本身有问题，换家也一样错，不换。
+                raise ApiError(
+                    status_code=502,
+                    code="llm_upstream_failed",
+                    message=f"厂商返回错误：{attempt.provider_id}",
+                    detail={
+                        "attempts": [_attempt_detail(attempt)],
+                        "auditIds": _audit_ids(attempts),
+                    },
+                )
+            # 两次网络失败，或 429 / 5xx：换下一家
+            break
 
     if not attempts:
         raise ApiError(

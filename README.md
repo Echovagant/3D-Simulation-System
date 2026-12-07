@@ -10,7 +10,7 @@
   <a href="https://rapier.rs/"><img alt="Rapier3D 0.21.0" src="https://img.shields.io/badge/Rapier3D-0.21.0-f47d21?logo=rust&logoColor=000000"></a>
   <a href="https://vite.dev/"><img alt="Vite 8.3.8" src="https://img.shields.io/badge/Vite-8.3.8-646cff?logo=vite&logoColor=646cff"></a>
   <a href="https://www.typescriptlang.org/"><img alt="TypeScript 5.8.3" src="https://img.shields.io/badge/TypeScript-5.8.3-3178c6?logo=typescript&logoColor=3178c6"></a>
-  <img alt="113 test files / 1173 cases" src="https://img.shields.io/badge/test-113%20files%20%2F%201173%20cases-16a34a?logo=vitest&logoColor=fd9714">
+  <img alt="113 test files / 1180 cases" src="https://img.shields.io/badge/test-113%20files%20%2F%201180%20cases-16a34a?logo=vitest&logoColor=fd9714">
   <img alt="15 build gates" src="https://img.shields.io/badge/build%20gates-15%20passed-16a34a?logo=githubactions&logoColor=2088ff">
   <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-FF6101?logo=apache&logoColor=FF6101"></a>
 </p>
@@ -24,7 +24,7 @@
 <table>
   <tr>
     <td align="center"><b>16.82 KB</b><br><sub>入口 chunk · 上限 1.5 MB</sub></td>
-    <td align="center"><b>1173</b><br><sub>测试用例 · 113 个文件</sub></td>
+    <td align="center"><b>1180</b><br><sub>测试用例 · 113 个文件</sub></td>
     <td align="center"><b>16</b><br><sub>构建闸门 · 全绿</sub></td>
     <td align="center"><b>4</b><br><sub>后端闸门 · ruff/mypy/pytest</sub></td>
   </tr>
@@ -198,7 +198,7 @@ npm run preview    # 预览生产产物
 | --- | --- |
 | `npm run dev` | 开发服务器 |
 | `npm run build` | 类型检查 + 构建 + 测试 + 16 道闸门 |
-| `npm test` | Vitest 全量用例（113 个测试文件 / 1173 个用例） |
+| `npm test` | Vitest 全量用例（113 个测试文件 / 1180 个用例） |
 | `npm run verify:all` | 单独跑全部闸门 |
 | `npm run verify:backend` | 后端闸门：ruff + 格式 + mypy + pytest |
 | `npm run verify:api-contract` | 校验 API 契约文档与后端代码一致 |
@@ -266,6 +266,16 @@ LLM 评测需要先在页面里托管一次厂商 Key。后端配置 `BACKEND_LL
 后 Key 加密落库，刷新浏览器或重启后端都不用重填；托管配额用
 `BACKEND_LLM_QUOTA_PER_DAY` 调整（默认 5000 次/天）。
 
+**后端任务的 LLM 策略需要 master key。** 评测 worker 是独立进程，调用时不会带
+用户口令：**用口令（argon2id）托管的 Key 它解不开**，LLM 策略会全部回落为规则。
+要跑后端 LLM 评测，先在 `backend/.env` 里配置 `BACKEND_LLM_KEY_MASTER_KEY`，再重新
+托管这些 Key（此后 Key 用 master key 派生的 KEK 加密，worker 解得开）。弹窗提交前
+会自检：Key 被口令锁住、今天的托管额度用完，都会在 LLM 策略旁写明原因。
+每一次回落的原因也会写进审计行的 `fallbackReason` 与 run 的 `fallbackReasons`
+（原因 × 次数），步详情与评测结果里能看到「厂商拒绝（401）：login fail…」这样的话，
+网络类失败（域名解析失败 / 连不上 / 超时 / 证书）会先对同一家厂商自动重试一次，
+两次各写一行调用记录，两次都失败才换下一家。
+
 **服务端渲染**要的是**生产产物 + Chrome + ffmpeg**，缺哪个就直接回 503 并说清楚缺什么：
 
 | 缺什么 | 错误码 | 怎么办 |
@@ -301,7 +311,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 
 ```bash
 cd backend
-uv run pytest        # 426 个用例
+uv run pytest        # 452 个用例
 npm run verify:backend   # ruff + 格式 + mypy + pytest
 ```
 
@@ -398,7 +408,7 @@ flowchart LR
 渲染器一律显式请求高性能 GPU（`powerPreference: 'high-performance'`）——**双显卡笔记本**上
 浏览器默认可能把 WebGL 上下文交给核显，帧率直接掉一半；显式请求能显著提高拿到独显的概率。
 
-后端另有一道独立的 Python 闸门：**ruff 静态检查 + 格式检查 + mypy 类型检查 + pytest**（426 个用例）。
+后端另有一道独立的 Python 闸门：**ruff 静态检查 + 格式检查 + mypy 类型检查 + pytest**（452 个用例）。
 CI 在 Python 3.12 / 3.13 / 3.14 三个版本上各跑一遍——
 `requires-python` 声明的下限是真的被验证过的，不是写在纸上的。
 

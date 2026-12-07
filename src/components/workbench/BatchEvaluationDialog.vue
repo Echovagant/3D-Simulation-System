@@ -206,6 +206,15 @@
                   '先在后端托管 Key（加密保存，刷新不用重填），LLM 策略才可用。'
                 }}
               </p>
+              <!-- 提交前自检：Key 被口令锁住、额度用完，都在 LLM 策略旁写明原因 -->
+              <p
+                v-for="warning in llmPrecheckWarnings"
+                :key="warning"
+                class="bev-hint bev-warn"
+                data-test="llm-precheck-warning"
+              >
+                {{ warning }}
+              </p>
 
               <div class="bev-run-options">
                 <label class="bev-field bev-field-inline">
@@ -498,6 +507,13 @@
                         收窄 {{ result.clampedActions }}
                       </span>
                       <span v-if="result.budgetExhausted" class="bev-bad">预算耗尽</span>
+                      <div
+                        v-if="fallbackReasonsText(result)"
+                        class="bev-llm-reasons"
+                        data-test="fallback-reasons"
+                      >
+                        {{ fallbackReasonsText(result) }}
+                      </div>
                     </template>
                     <template v-else>—</template>
                   </td>
@@ -577,8 +593,8 @@ import {
 } from '@/services/gym/evaluate'
 import { llmCallBudget } from '@/services/gym/llmPolicy'
 import { listGymLogs, listGymSessions, type GymStepLogItem } from '@/services/api/gymWorkbench'
-import type { StepSnapshotState } from '@/services/gym/stepTrace'
-import { listLlmKeys } from '@/services/api/llm'
+import { failureLabel, type StepSnapshotState } from '@/services/gym/stepTrace'
+import { getLlmQuota, listLlmKeys, type LlmQuota } from '@/services/api/llm'
 import { ApiError, isApiUnavailable } from '@/services/api/client'
 import {
   cancelGymEvaluation,
@@ -652,8 +668,31 @@ const llmKeysConfigured = ref(false)
 const llmConfiguredProviderIds = ref<string[]>([])
 /** 查密钥库失败的提示（后端不可达时 LLM 策略按不可用处理） */
 const llmKeyError = ref('')
+/** 这些 Key 里口令加密、后端 worker 解不开的那些（提交前必须说清，不能等跑完才发现全回落） */
+const llmLockedProviderIds = ref<string[]>([])
+/** 今天的托管额度：剩余为 0 时 LLM 策略注定全部回落 */
+const llmQuota = ref<LlmQuota | null>(null)
 
 const llmAvailable = computed(() => llmKeysConfigured.value)
+
+/** 提交前自检：配了 Key 也可能跑不成——Key 被口令锁住，或今天的额度已经用完 */
+const llmPrecheckWarnings = computed<string[]>(() => {
+  const warnings: string[] = []
+  if (llmLockedProviderIds.value.length > 0) {
+    warnings.push(
+      `${llmLockedProviderIds.value.length} 家厂商的 Key 是口令加密的，后端评测 worker 解不开（会报「需要 passphrase」）。` +
+        '要跑后端 LLM 评测：在服务端配置 BACKEND_LLM_KEY_MASTER_KEY，并重新托管这些 Key。',
+    )
+  }
+  const quota = llmQuota.value
+  if (quota && !quota.unlimited && quota.limit > 0 && quota.remaining <= 0) {
+    warnings.push(
+      `今天的托管调用额度已用完（每天 ${quota.limit} 次，已用 ${quota.used} 次），` +
+        '现在提交 LLM 策略会全部回落为规则。',
+    )
+  }
+  return warnings
+})
 
 const runCount = computed(
   () => (currentSuite.value?.tasks.length ?? 0) * selectedPolicies.value.length,
@@ -705,13 +744,24 @@ onMounted(async () => {
       .filter((item) => item.configured)
       .map((item) => item.providerId)
     llmKeysConfigured.value = llmConfiguredProviderIds.value.length > 0
+    llmLockedProviderIds.value = keys
+      .filter((item) => item.configured && item.workerLocked)
+      .map((item) => item.providerId)
     llmKeyError.value = ''
   } catch (error) {
     llmKeysConfigured.value = false
     llmConfiguredProviderIds.value = []
+    llmLockedProviderIds.value = []
     llmKeyError.value = isApiUnavailable(error)
       ? '后端不可达，暂时无法确认托管 Key'
       : '读取后端 Key 状态失败，LLM 策略暂不可用'
+  }
+
+  // 提交前自检的第二项：今天的托管额度是不是已经用完（拉不到就不猜，不写假警告）
+  try {
+    llmQuota.value = await getLlmQuota(llmStore.ownerToken)
+  } catch {
+    llmQuota.value = null
   }
 })
 
@@ -750,6 +800,17 @@ const formatLargeNumber = (value: number): string => {
 const formatPercent = (value: number): string => {
   if (!Number.isFinite(value)) return '—'
   return `${(value * 100).toFixed(1)}%`
+}
+
+/** 这一 run 的回落原因：按次数从多到少写「厂商拒绝 ×5 · 已降级 ×3」；没有就空 */
+const fallbackReasonsText = (result: GymEvalRunResult): string => {
+  const reasons = result.fallbackReasons
+  if (!reasons) return ''
+  const parts = Object.entries(reasons)
+    .filter(([, count]) => count > 0)
+    .sort((left, right) => right[1] - left[1])
+    .map(([kind, count]) => `${failureLabel(kind)} ×${count}`)
+  return parts.length > 0 ? `回落原因：${parts.join(' · ')}` : ''
 }
 
 const formatDuration = (ms: number): string => {
@@ -2099,6 +2160,14 @@ onBeforeUnmount(() => {
 
 .bev-llm-cell {
   white-space: nowrap;
+}
+
+/* 回落原因 × 次数：单独一行小字，不把上面的调用/token 挤断 */
+.bev-llm-reasons {
+  margin-top: 2px;
+  font-size: 11px;
+  white-space: normal;
+  color: var(--text-3);
 }
 
 .bev-llm-cell .bev-warn,

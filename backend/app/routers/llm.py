@@ -62,13 +62,21 @@ def list_keys(
     owner_token: str = Depends(require_owner_token),
     session: Session = Depends(get_session),
 ) -> list[LlmKeyStatus]:
-    """只回「配没配」——绝不回 key、密文、盐或口令。"""
+    """只回「配没配」——绝不回 key、密文、盐或口令。
+
+    额外回一个 ``workerLocked``：这把 Key 是口令加密的，后端任务进程没有口令，
+    解不开（worker 调 complete 时不会带 passphrase）。这是「配了 Key 但后端评测
+    照样回落」的最常见原因，弹窗要在提交前说清。
+    """
     rows = {row.provider_id: row for row in key_vault.list_keys(session, owner_token)}
     return [
         LlmKeyStatus(
             provider_id=provider.id,
             configured=provider.id in rows,
             updated_at=rows[provider.id].updated_at if provider.id in rows else None,
+            worker_locked=(
+                provider.id in rows and rows[provider.id].kdf == key_vault.KDF_ARGON2ID
+            ),
         )
         for provider in llm_proxy.PROVIDERS
     ]
@@ -154,6 +162,10 @@ def _call_record(row: LlmCallAudit) -> LlmCallRecord:
         prompt_tokens=row.prompt_tokens,
         completion_tokens=row.completion_tokens,
         error_code=row.error_code,
+        provider_status_code=row.provider_status_code,
+        provider_message=row.provider_message,
+        failure_kind=row.failure_kind,
+        attempt_no=row.attempt_no,
     )
 
 

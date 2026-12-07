@@ -75,6 +75,8 @@ export interface GymEvalRunResult {
   fallbackSteps?: number
   /** 回落步数 / 实际步数；0~1 */
   fallbackRate?: number
+  /** 每一次回落的原因 × 次数（失败种类 → 次数）；只有 LLM 策略的 run 才带 */
+  fallbackReasons?: Record<string, number>
   clampedActions?: number
   budgetExhausted?: boolean
   /** 从第几步开始降级（null = 全程没降级） */
@@ -212,6 +214,17 @@ const sanitizeSuite = (raw: unknown): GymTaskSuite | null => {
   }
 }
 
+/** 回落原因 × 次数：只收「非空字符串 → 非负有限数」，脏数据不拿来冒充原因 */
+const sanitizeFallbackReasons = (raw: unknown): Record<string, number> | undefined => {
+  if (!isRecord(raw)) return undefined
+  const entries = Object.entries(raw).filter(
+    ([kind, count]) =>
+      kind.trim().length > 0 && typeof count === 'number' && Number.isFinite(count) && count >= 0,
+  )
+  if (entries.length === 0) return undefined
+  return Object.fromEntries(entries.map(([kind, count]) => [kind, Math.round(count as number)]))
+}
+
 const sanitizeResult = (raw: unknown): GymEvalRunResult | null => {
   if (!isRecord(raw) || !isPolicyId(raw.policyId)) return null
   const finalDistance =
@@ -237,6 +250,7 @@ const sanitizeResult = (raw: unknown): GymEvalRunResult | null => {
           typeof raw.degradedAtStep === 'number' && Number.isFinite(raw.degradedAtStep)
             ? Math.max(0, Math.round(raw.degradedAtStep))
             : null,
+        fallbackReasons: sanitizeFallbackReasons(raw.fallbackReasons),
       }
     : {}
 

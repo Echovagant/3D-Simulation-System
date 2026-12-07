@@ -111,6 +111,14 @@ class LlmCallAudit(Base):
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 失败时的分类（网络失败 / 限流 / 服务端错误 / 请求本身有问题）
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 厂商的 HTTP 状态码；网络层失败（没拿到应答）与出网前的失败为 NULL
+    provider_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 厂商原话：去掉明文 key、截到 240 字符。**只留这一句摘要**，不留整段返回
+    provider_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 统一的失败分类（services/llm_failures.FailureKind）；成功与旧行为 NULL
+    failure_kind: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 同一次请求里对这家厂商的第几次尝试：网络类失败自动重试一次时是 2
+    attempt_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class SimulationJob(Base):

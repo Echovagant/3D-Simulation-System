@@ -21,6 +21,11 @@ export interface LlmKeyStatus {
   providerId: string
   configured: boolean
   updatedAt?: string | null
+  /**
+   * 这把 Key 是用户口令加密的（argon2id）：后端评测 worker 没有口令，解不开。
+   * 弹窗据此在 LLM 策略旁写明「要跑后端任务得先配 master key 并重新托管」。
+   */
+  workerLocked?: boolean
 }
 
 /** 提交 key 的请求体 */
@@ -90,6 +95,14 @@ export interface LlmCallRecord {
   promptTokens?: number
   completionTokens?: number
   errorCode?: string
+  /** 厂商的 HTTP 状态码（401 / 429 / 503……）；网络层失败与旧行为 null */
+  providerStatusCode?: number | null
+  /** 厂商原话（脱敏、截到 240 字符），例如 "login fail…" */
+  providerMessage?: string | null
+  /** 统一失败分类（dns_failed / timeout / upstream_rejected……） */
+  failureKind?: string | null
+  /** 同一次请求里对这家厂商的第几次尝试（网络失败自动重试一次时是 2） */
+  attemptNo?: number | null
 }
 
 /** 今日配额 */

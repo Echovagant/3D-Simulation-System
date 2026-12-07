@@ -26,6 +26,8 @@ from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from app.services import llm_failures
+
 # 默认力上限：后端口径是 30 × 质量，默认质量 1kg → 30N
 DEFAULT_FORCE_LIMIT = 30.0
 # 提议的安全余量：合力模长最多用到力上限的 80%
@@ -307,6 +309,10 @@ class LlmInvokeResult:
     model: str | None = None
     audit_ids: tuple[int, ...] = ()
     error: str | None = None
+    # 出网层给的结构化失败原因（llm_failures.reason 的形状）：配额 / Key / 网络 / 厂商
+    failure: Mapping[str, Any] | None = None
+    # 厂商的结束原因：length 表示输出预算用完、正文被截断
+    finish_reason: str | None = None
 
 
 # 出网口：消息列表 + 输出上限 → 正文与用量；失败允许抛异常（由这一层兜住）
@@ -331,6 +337,8 @@ class ProposalResult:
     raw: str | None = None
     # 这次出网对应的托管调用记录行号：成败都带着，事后查得到「这一步问过哪几次」
     audit_ids: tuple[int, ...] = ()
+    # 这一步没走通的结构化原因（llm_failures.reason 的形状）；成功时为 None
+    failure: Mapping[str, Any] | None = None
 
 
 async def propose_force_action(
@@ -343,18 +351,48 @@ async def propose_force_action(
         result = await invoke(build_decision_messages(snapshot), CONTROLLER_MAX_TOKENS)
     except Exception as exc:  # noqa: BLE001 —— 出网失败也要变成可读原因
         message = str(exc) or "LLM 调用异常"
-        return ProposalResult(ok=False, error=f"LLM 调用异常：{message}")
+        return ProposalResult(
+            ok=False,
+            error=f"LLM 调用异常：{message}",
+            failure=llm_failures.reason(
+                llm_failures.FailureKind.NETWORK_OTHER, message=message
+            ),
+        )
 
     if not result.content:
+        if result.failure is not None:
+            failure = dict(result.failure)
+        elif result.finish_reason == "length":
+            failure = llm_failures.reason(
+                llm_failures.FailureKind.TRUNCATED,
+                message=result.error or "输出预算用完，正文被截断",
+            )
+        else:
+            failure = llm_failures.reason(
+                llm_failures.FailureKind.EMPTY_CONTENT,
+                message=result.error or "模型返回了空内容，可稍后重试",
+            )
         return ProposalResult(
             ok=False,
             error=result.error or "模型返回了空内容，可稍后重试",
             audit_ids=result.audit_ids,
+            failure=failure,
         )
 
     parsed = parse_force_proposal(result.content, float(snapshot.get("forceLimit", 0.0)))
     if not parsed.ok:
-        return ProposalResult(ok=False, error=parsed.error, audit_ids=result.audit_ids)
+        # 「找不到 JSON / JSON 解析不了 / 不是对象」是解析不出；力上限非法、字段缺失是提议非法
+        kind = (
+            llm_failures.FailureKind.PARSE_FAILED
+            if "JSON" in (parsed.error or "")
+            else llm_failures.FailureKind.INVALID_PROPOSAL
+        )
+        return ProposalResult(
+            ok=False,
+            error=parsed.error,
+            audit_ids=result.audit_ids,
+            failure=llm_failures.reason(kind, message=parsed.error),
+        )
 
     return ProposalResult(
         ok=True,
@@ -388,6 +426,8 @@ class LlmPolicyState:
     consecutive_failures: int = 0
     degraded_at_step: int | None = None
     budget_exhausted: bool = False
+    # 上一次没问成的结构化原因：非决策步没有旧力可沿、只能规则顶上时，拿它说明为什么
+    last_failure: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -422,6 +462,9 @@ class LlmForceDecision:
     completion_tokens: int = 0
     raw: str | None = None
     audit_ids: tuple[int, ...] = ()
+    # 这一步为什么没听模型的（llm_failures.reason 的形状）；没回落时为 None。
+    # 以前只有一个 fallback: true，事后分不清是配额、Key、网络还是厂商拒绝。
+    fallback_reason: dict[str, Any] | None = None
 
 
 def create_policy_state() -> LlmPolicyState:
@@ -509,6 +552,16 @@ async def decide_llm_force(
                 last_decision_step=step,
                 fallback_steps=state.fallback_steps + 1,
             ),
+            fallback_reason=llm_failures.reason(
+                llm_failures.FailureKind.BUDGET_EXHAUSTED
+                if state.budget_exhausted
+                else llm_failures.FailureKind.DEGRADED,
+                message=(
+                    "本局模型调用预算已用完，余下每一步按规则策略算"
+                    if state.budget_exhausted
+                    else "连续几次没问成模型，本局余下每一步按规则策略算"
+                ),
+            ),
         )
 
     # 非决策步：复用上一次成功决策的力；还没有动作可复用时用 proportional 顶上
@@ -527,6 +580,11 @@ async def decide_llm_force(
             used_llm=False,
             fallback=True,
             state=replace(state, fallback_steps=state.fallback_steps + 1),
+            fallback_reason=state.last_failure
+            or llm_failures.reason(
+                llm_failures.FailureKind.DEGRADED,
+                message="上一次没问成模型，又没有旧力可沿，按规则策略顶上",
+            ),
         )
 
     max_calls = (
@@ -542,6 +600,10 @@ async def decide_llm_force(
             used_llm=False,
             fallback=True,
             state=_degraded_state(state, step, {"budget_exhausted": True}),
+            fallback_reason=llm_failures.reason(
+                llm_failures.FailureKind.BUDGET_EXHAUSTED,
+                message=f"本局模型调用预算 {budget} 次已用完，按规则策略算",
+            ),
         )
 
     snapshot = build_decision_snapshot(observation, last_step, force_limit)
@@ -549,6 +611,15 @@ async def decide_llm_force(
 
     if not proposal.ok:
         consecutive_failures = state.consecutive_failures + 1
+        # 这一步为什么没听模型：出网层给的结构化原因（配额 / Key / 网络 / 厂商 / 解析）；
+        # 出网层没给就用它那句可读原因兜底，不再只有一个 fallback: true
+        failure_reason = (
+            dict(proposal.failure)
+            if proposal.failure is not None
+            else llm_failures.reason(
+                llm_failures.FailureKind.NETWORK_OTHER, message=proposal.error
+            )
+        )
         # 冷却期属于「现在就没法问」，立刻降级；后端没有冷却机制，这条分支留给移植口径
         cooldown = "冷却" in (proposal.error or "")
         # 冷却拦截没有真的出网，不占调用预算；真实失败尝试要计入额度 / 成本
@@ -564,10 +635,12 @@ async def decide_llm_force(
                     {
                         "consecutive_failures": consecutive_failures,
                         "llm_calls": state.llm_calls + call_increment,
+                        "last_failure": failure_reason,
                     },
                 ),
                 # 问是问过了：失败的几次尝试也留得下调用记录行号
                 audit_ids=proposal.audit_ids,
+                fallback_reason=failure_reason,
             )
         last_action = state.last_action
         return LlmForceDecision(
@@ -582,11 +655,13 @@ async def decide_llm_force(
                 last_decision_step=step,
                 fallback_steps=state.fallback_steps + 1,
                 llm_calls=state.llm_calls + call_increment,
+                last_failure=failure_reason,
             ),
             # 沿用的是上一次模型出的力，就写那一次的模型；换规则顶上则没有模型可写
             provider_id=state.last_provider_id if last_action is not None else None,
             model=state.last_model if last_action is not None else None,
             audit_ids=proposal.audit_ids,
+            fallback_reason=failure_reason,
         )
 
     return LlmForceDecision(
@@ -604,6 +679,7 @@ async def decide_llm_force(
             consecutive_failures=0,
             last_provider_id=proposal.provider_id,
             last_model=proposal.model,
+            last_failure=None,
         ),
         clamped=proposal.clamped,
         original=proposal.original,

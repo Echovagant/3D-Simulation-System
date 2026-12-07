@@ -146,8 +146,8 @@ class LlmCompletionResponse(ApiModel):
 class LlmCallRecord(ApiModel):
     """一条托管调用记录：一次对厂商的尝试。
 
-    只有「发生了什么」——哪家、哪个模型、成败、耗时、用量、错误分类；
-    不含密钥、请求正文或厂商返回的原文。
+    只有「发生了什么」——哪家、哪个模型、成败、耗时、用量、错误分类、
+    厂商状态码与脱敏原话、这是第几次尝试；不含密钥、请求正文或整段厂商返回。
     """
 
     id: int
@@ -159,6 +159,14 @@ class LlmCallRecord(ApiModel):
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     error_code: str | None = None
+    # 厂商的 HTTP 状态码；网络层失败与出网前的失败为 None
+    provider_status_code: int | None = None
+    # 厂商原话（脱敏、截到 240 字符），例如 "login fail…"；没有就是 None
+    provider_message: str | None = None
+    # 统一失败分类（dns_failed / timeout / upstream_rejected……）；成功与旧行为 None
+    failure_kind: str | None = None
+    # 同一次请求里对这家厂商的第几次尝试（网络失败自动重试一次时是 2）
+    attempt_no: int | None = None
 
 
 class LlmKeyUpsertRequest(ApiModel):
@@ -175,11 +183,16 @@ class LlmKeyCreated(ApiModel):
 
 
 class LlmKeyStatus(ApiModel):
-    """只回「配没配」——不回 key、密文、盐、口令。"""
+    """只回「配没配」——不回 key、密文、盐、口令。
+
+    ``worker_locked`` 是另一个维度：这把 Key 用用户口令加密（argon2id），
+    后端评测 worker 没有口令、解不开。界面据此提醒「要跑后端任务得配 master key」。
+    """
 
     provider_id: str
     configured: bool
     updated_at: datetime | None = None
+    worker_locked: bool = False
 
 
 class LlmQuotaStatus(ApiModel):
@@ -800,6 +813,9 @@ class GymEvaluationRun(ApiModel):
     clamped_actions: int | None = None
     budget_exhausted: bool | None = None
     degraded_at_step: int | None = None
+    # 每一次回落的原因 × 次数（失败种类 → 次数），只出现在 LLM 策略的 run 上：
+    # 评测汇总不再只有「回落率」，看得出每一次是为什么没听模型的
+    fallback_reasons: dict[str, int] | None = None
     # 这次 run 用的 Gym 会话 id。会话跑完即销毁，审计行留在库里：
     # 凭它调 ``GET /api/gym/sessions/{sessionId}/logs`` 能回看逐步轨迹。
     session_id: str | None = None

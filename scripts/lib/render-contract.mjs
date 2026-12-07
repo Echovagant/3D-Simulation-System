@@ -46,21 +46,19 @@ const requestFields = (spec, op) => {
 }
 
 /**
- * 取 JSON 响应体的顶层字段（只处理对象；数组/无 body 的端点跳过）。
+ * 取 JSON 响应体的顶层字段（对象直接取；数组取元素的字段；无 body 的端点跳过）。
  *
  * 与请求字段同理：响应 schema 的纯字段变更也要在契约文档里留下可见 diff，
  * 否则 `unlimited` 这类字段改了 CI 会误判「没同步」。
+ * 数组响应（`list[LlmCallRecord]`、`list[LlmKeyStatus]`……）的字段在元素 schema 上：
+ * 不展开的话，「调用记录补了厂商原话」这种改动在文档里一个 diff 都留不下。
  */
 const responseFields = (spec, op) => {
   const responses = op.responses ?? {}
   const ok = responses['200'] ?? responses['201'] ?? responses['202']
-  const schema = resolveSchema(spec, ok?.content?.['application/json']?.schema)
-  if (
-    !schema ||
-    schema.type === 'array' ||
-    typeof schema.properties !== 'object' ||
-    schema.properties === null
-  ) {
+  let schema = resolveSchema(spec, ok?.content?.['application/json']?.schema)
+  if (schema?.type === 'array') schema = resolveSchema(spec, schema.items)
+  if (!schema || typeof schema.properties !== 'object' || schema.properties === null) {
     return null
   }
   const required = new Set(Array.isArray(schema.required) ? schema.required : [])

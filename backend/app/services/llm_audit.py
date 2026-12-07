@@ -58,10 +58,18 @@ def record_attempt(
     prompt_tokens: int | None = None,
     completion_tokens: int | None = None,
     error_code: str | None = None,
+    *,
+    provider_status_code: int | None = None,
+    provider_message: str | None = None,
+    failure_kind: str | None = None,
+    attempt_no: int = 1,
 ) -> LlmCallAudit:
     """写一行审计。
 
-    只写「发生了什么」，**不写**任何 key、请求正文或厂商返回的原文。
+    只写「发生了什么」，**不写**任何 key、请求正文或整段厂商返回。
+    失败时额外留下：厂商状态码、脱敏原话（``provider_message``，已在出网口
+    去掉明文 key 并截断）、统一的失败分类、这是第几次尝试——事后才分得清
+    是额度、Key、网络还是厂商拒绝。
     """
     row = LlmCallAudit(
         ts=utcnow(),
@@ -73,6 +81,10 @@ def record_attempt(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         error_code=error_code,
+        provider_status_code=provider_status_code,
+        provider_message=provider_message,
+        failure_kind=failure_kind,
+        attempt_no=attempt_no,
     )
     session.add(row)
     session.commit()

@@ -575,7 +575,12 @@ def test_worker_cites_no_model_on_rule_fallback_steps(
     assert len(trail) == 6
     for row in trail:
         assert row["source"] == "llm"
-        assert row["sourceMeta"] == {
+        meta = row["sourceMeta"]
+        # 原有口径不变：规则顶上的步如实标 fallback，不拿请求里点名的模型充数
+        assert {
+            key: meta[key]
+            for key in ("policyId", "jobId", "promptVersion", "usedLlm", "fallback", "reused")
+        } == {
             "policyId": "llm",
             "jobId": job_id,
             "promptVersion": gym_llm_policy.PROMPT_VERSION,
@@ -583,6 +588,14 @@ def test_worker_cites_no_model_on_rule_fallback_steps(
             "fallback": True,
             "reused": False,
         }
+        assert "providerId" not in meta
+        assert "model" not in meta
+        # 第 3 条新增：这一步为什么没听模型的，写清种类与原话，不再是只有 fallback: true
+        assert meta["fallbackReason"]["kind"] == "empty_content"
+        assert meta["fallbackReason"]["message"] == "模型返回空内容"
+    # 评测结果按运行汇总「原因 × 次数」：6 步都是空回复，不再只有「回落率 100%」
+    assert run["fallbackReasons"] == {"empty_content": 6}
+    assert run["fallbackRate"] == 1.0
 
     # 问模型成功的那一步：出网层报不出是哪家应答时，退到请求里点名的那一家
     async def silent_invoke(messages, max_tokens):  # noqa: ANN001, ANN202
