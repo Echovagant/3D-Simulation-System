@@ -317,6 +317,27 @@ export const listGymSessions = (ownerToken: string): Promise<GymSessionSummary[]
     headers: ownerHeaders(ownerToken),
   })
 
+/** 一个会话的场地留档：场景文档 + 目标点 + 步数上限（销毁 / 重启后仍能取到） */
+export interface GymSessionSceneInfo {
+  scene: Record<string, unknown>
+  agentUuid: string | null
+  target: GymTarget
+  maxSteps: number
+  agents: GymAgentSpec[]
+}
+
+/**
+ * 取一个会话的场地留档。会话是内存态，但场地留在后端：
+ * 外部程序建的会话、后端重启后的会话、评测 run 销毁后的会话，都能凭它回放。
+ */
+export const getGymSessionScene = (
+  ownerToken: string,
+  sessionId: string,
+): Promise<GymSessionSceneInfo> =>
+  apiRequest<GymSessionSceneInfo>(`${sessionPath(sessionId)}/scene`, {
+    headers: ownerHeaders(ownerToken),
+  })
+
 /** 重建世界回到初始状态 */
 export const resetGymSession = (
   ownerToken: string,

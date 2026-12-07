@@ -19,6 +19,7 @@ import {
   createGymSession,
   deleteGymSession,
   getGymLog,
+  getGymSessionScene,
   listGymLogs,
   listGymSessions,
   resetGymSession,
@@ -587,6 +588,37 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     resetLogs()
   }
 
+  /**
+   * 选中会话后把场地与最新观测取回来。
+   *
+   * 页面以前只在「从本页建会话 / 发动作」时才有场景与观测：选中一个外部程序建的、
+   * 后端重启后的、或评测跑完就销毁的会话，视口只能是空场。现在场地走后端的留档，
+   * 最新观测取最新一条带快照的审计行；都取不到就保持空，不拿别的会话的观测冒充。
+   */
+  const loadSessionContext = async (sessionId: string): Promise<void> => {
+    const no = logsRequestNo
+    const stale = (): boolean => no !== logsRequestNo || currentSessionId.value !== sessionId
+    // 第一页审计先发出去（与「选中就取一页」的原有节奏一致），场地并行取
+    const firstPage = fetchLogs()
+    try {
+      const sceneInfo = await getGymSessionScene(llmStore.ownerToken, sessionId)
+      if (!stale()) currentScene.value = sceneInfo.scene
+    } catch {
+      // 旧会话没有场地留档：不编一个场景，保持现状（几何类型按默认画）
+    }
+    // 第一页落地后最新一行就在手边，不必为「最新观测」再多发一次列表请求
+    await firstPage
+    if (stale() || lastObservation.value !== null) return
+    const latest = logs.value.at(-1)
+    if (!latest?.hasSnapshot) return
+    try {
+      const detail = await getGymLog(llmStore.ownerToken, sessionId, latest.id)
+      if (!stale()) lastObservation.value = detail.snapshot
+    } catch {
+      // 观测取不到就保持空：视口如实显示「等待会话」，不拿旧观测冒充
+    }
+  }
+
   /** 选中一个会话：清掉上一场的执行痕迹，立刻取一页审计流并开始轮询 */
   const selectSession = (sessionId: string): void => {
     stopAuditPolling()
@@ -609,7 +641,8 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
     teamDecisionError.value = ''
     resetLogs()
     if (!sessionId) return
-    void fetchLogs()
+    // 场地、第一页审计与最新观测一起取（内部完成 fetchLogs，不重复发列表请求）
+    void loadSessionContext(sessionId)
     startAuditPolling()
   }
 
@@ -940,10 +973,13 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
           clamped: proposals.some((item) => item.provenance.clamped),
           ...(callAuditIds.length > 0 ? { callAuditIds } : {}),
           agents: Object.fromEntries(
-            proposals.map((item) => {
-              const { kind: _kind, ...detail } = item.provenance
-              return [item.uuid, detail]
-            }),
+            proposals.map((item) => [
+              item.uuid,
+              // 明细里不带 kind：每一行的类别由共享层统一给（llm）
+              Object.fromEntries(
+                Object.entries(item.provenance).filter(([key]) => key !== 'kind'),
+              ),
+            ]),
           ),
         }
         const result = await stepGymSessionBatch(

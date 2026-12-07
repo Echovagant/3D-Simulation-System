@@ -536,9 +536,20 @@
                     </span>
                   </td>
                 </tr>
-                <!-- 逐步轨迹：会话跑完就销毁了，审计行还在后端，现拉现看 -->
+                  <!-- 逐步轨迹：会话跑完就销毁了，审计行还在后端，现拉现看 -->
                 <tr v-if="trailKey === trailRowKey(result, index)">
                   <td colspan="9" class="bev-trail-panel">
+                    <div class="bev-trail-actions">
+                      <button
+                        type="button"
+                        class="bev-mini-btn"
+                        data-test="replay-in-viewport"
+                        @click="replayInViewport(result)"
+                      >
+                        在视口里回放
+                      </button>
+                      <span class="bev-hint">场地与快照都留在后端，会话销毁了也能点一步画一步</span>
+                    </div>
                     <p v-if="trail.loading" class="bev-hint">正在拉这次运行的逐步轨迹…</p>
                     <p v-else-if="trail.error" class="bev-error">{{ trail.error }}</p>
                     <div v-else class="bev-trail-scroll">
@@ -914,6 +925,13 @@ const trailNote = computed(() => {
 /** 某一行的快照取到哪一步了：快照按行号缓存在工作台 store 里 */
 const trailSnapshotOf = (row: GymStepLogItem): StepSnapshotState | undefined =>
   workbench.stepSnapshotState(row.id)
+
+/** 在 3D 视口里回放这一 run：场地与最新观测由 store 按 sessionId 取回（会话销毁也能画） */
+const replayInViewport = (result: GymEvalRunResult): void => {
+  if (!result.sessionId) return
+  workbench.selectSession(result.sessionId)
+  close()
+}
 
 /** 展开 / 收起某一次运行的逐步轨迹 */
 const toggleTrail = async (result: GymEvalRunResult, index: number): Promise<void> => {

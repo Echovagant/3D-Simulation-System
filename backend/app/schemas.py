@@ -555,6 +555,19 @@ class GymSessionCreated(ApiModel):
     force_limits: dict[str, float] = Field(default_factory=dict)
 
 
+class GymSessionSceneResponse(ApiModel):
+    """一个会话的场地留档：几何类型/尺寸 + 目标点 + 步数上限，回放用。
+
+    会话销毁、后端重启、外部程序建的会话都能取到——回放不依赖内存里的会话。
+    """
+
+    scene: dict[str, Any]
+    agent_uuid: str | None = None
+    target: GymTarget
+    max_steps: int
+    agents: list[GymAgentSpec] = Field(default_factory=list)
+
+
 class GymSessionSummary(ApiModel):
     """Gym 会话摘要（列表用）。"""
 

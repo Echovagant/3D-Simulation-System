@@ -128,6 +128,8 @@ const logItem = (overrides: Partial<GymStepLogItem> = {}): GymStepLogItem => ({
  */
 let logsNow: GymStepLogItem[] = []
 let snapshotsNow: Record<number, unknown> = {}
+/** 场地接口是否回 404（模拟「这个会话没有场地留档」的旧会话） */
+let sceneFails = false
 
 /** 真后端回的是序列化过的一份：这里也过一遍 JSON，免得用例里拿到的是同一个对象 */
 const overTheWire = (body: unknown): Response => jsonResponse(JSON.parse(JSON.stringify(body)))
@@ -241,6 +243,21 @@ const installFetch = (): ReturnType<typeof vi.fn> => {
       delete (rest as { sessionId?: string }).sessionId
       return jsonResponse(rest)
     }
+    if (/\/api\/gym\/sessions\/[^/]+\/scene$/.test(path) && method === 'GET') {
+      if (sceneFails) {
+        return jsonResponse(
+          { error: { code: 'gym_session_not_found', message: '没有场地留档', detail: null } },
+          404,
+        )
+      }
+      return jsonResponse({
+        scene: { id: 'scene-from-backend', objects: [{ uuid: 'agent-1', type: 'sphere' }] },
+        agentUuid: 'agent-1',
+        target: { x: 3, z: 0 },
+        maxSteps: 300,
+        agents: [],
+      })
+    }
     if (/\/api\/gym\/sessions\/[^/]+\/logs(\/\d+)?$/.test(path) && method === 'GET') {
       return serveLogs(url)
     }
@@ -290,6 +307,7 @@ describe('gymWorkbenchStore', () => {
     knowledgeFails = false
     logsNow = [logItem()]
     snapshotsNow = {}
+    sceneFails = false
     vi.restoreAllMocks()
   })
 
@@ -760,6 +778,34 @@ describe('gymWorkbenchStore', () => {
       expect(store.logs.every((row) => row.roundIndex === 1)).toBe(true)
       store.dispose()
     })
+  })
+
+  it('选中外部建的会话：场地与最新观测都取回来，视口不再是空场', async () => {
+    logsNow = [logItem({ id: 1, hasSnapshot: true })]
+    snapshotsNow = { 1: snapshotAt(0.6) }
+    installFetch()
+    const store = useGymWorkbenchStore()
+
+    store.selectSession('sess-1')
+
+    await vi.waitFor(() => expect(store.lastObservation).toStrictEqual(snapshotAt(0.6)))
+    expect(store.currentScene).toMatchObject({ id: 'scene-from-backend' })
+    expect(store.logs).toHaveLength(1)
+    store.dispose()
+  })
+
+  it('没有场地留档的旧会话：不编场景，最新快照照样能取到', async () => {
+    sceneFails = true
+    logsNow = [logItem({ id: 1, hasSnapshot: true })]
+    snapshotsNow = { 1: snapshotAt(0.4) }
+    installFetch()
+    const store = useGymWorkbenchStore()
+
+    store.selectSession('sess-1')
+
+    await vi.waitFor(() => expect(store.lastObservation).toStrictEqual(snapshotAt(0.4)))
+    expect(store.currentScene).toBeNull()
+    store.dispose()
   })
 
   it('reset 成功：参数回显与观测刷新', async () => {

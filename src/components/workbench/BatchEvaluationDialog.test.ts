@@ -11,6 +11,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import BatchEvaluationDialog from './BatchEvaluationDialog.vue'
 import WorkbenchTrail from './WorkbenchTrail.vue'
 import { useGymEvaluationStore } from '@/stores/gymEvaluationStore'
+import { useGymWorkbenchStore } from '@/stores/gymWorkbenchStore'
 import { summarizeGymEvalResults } from '@/services/gym/evaluate'
 import type { GymEvalRunResult } from '@/stores/gymEvaluationStore'
 
@@ -326,6 +327,43 @@ describe('BatchEvaluationDialog', () => {
     const reasons = wrapper.find('[data-test="fallback-reasons"]')
     expect(reasons.exists()).toBe(true)
     expect(reasons.text()).toBe('回落原因：厂商拒绝 ×5 · 已降级 ×3')
+    wrapper.unmount()
+  })
+
+  it('在视口里回放：选中这次 run 的会话并关掉弹窗（会话销毁也能画）', async () => {
+    installOnlineFetch()
+    const pinia = createPinia()
+    seedSuite(pinia)
+    const evaluation = useGymEvaluationStore()
+    evaluation.lastResults = [
+      {
+        taskId: 'task-1',
+        taskName: '任务 1',
+        policyId: 'constant',
+        success: true,
+        steps: 2,
+        totalReward: 0,
+        wallClockMs: 10,
+        finalDistance: 0.1,
+        error: null,
+        sessionId: 'sess-run-1',
+      },
+    ]
+    evaluation.lastSummary = summarizeGymEvalResults(evaluation.lastResults, ['constant'])
+
+    const wrapper = mountDialog(pinia)
+    await flushPromises()
+
+    await wrapper.find('.bev-trail-cell .bev-mini-btn').trigger('click')
+    await flushPromises()
+    const button = wrapper.find('[data-test="replay-in-viewport"]')
+    expect(button.exists()).toBe(true)
+    await button.trigger('click')
+
+    const workbench = useGymWorkbenchStore()
+    expect(workbench.currentSessionId).toBe('sess-run-1')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    workbench.dispose()
     wrapper.unmount()
   })
 

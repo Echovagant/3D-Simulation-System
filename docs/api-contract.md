@@ -4,7 +4,7 @@
 > 由 `npm run gen:api-contract` 从 FastAPI 应用生成；
 > CI 用 `npm run verify:api-contract` 校验它与代码一致。
 
-后端版本：0.1.0　端点总数：55
+后端版本：0.1.0　端点总数：56
 
 ## 端点
 
@@ -22,6 +22,7 @@
 | `GET` | `/api/gym/sessions/{sessionId}/logs` | `list_gym_logs_api_gym_sessions__sessionId__logs_get` | 取一个会话的动作审计日志（会话销毁后仍可读） |
 | `GET` | `/api/gym/sessions/{sessionId}/logs/{logId}` | `get_gym_log_api_gym_sessions__sessionId__logs__logId__get` | 取一条审计行，带这一步之后的快照 |
 | `POST` | `/api/gym/sessions/{sessionId}/reset` | `reset_gym_session_api_gym_sessions__sessionId__reset_post` | 重建世界回到初始状态 |
+| `GET` | `/api/gym/sessions/{sessionId}/scene` | `get_gym_session_scene_api_gym_sessions__sessionId__scene_get` | 取一个会话的场地留档（销毁 / 重启后仍能回放） |
 | `POST` | `/api/gym/sessions/{sessionId}/step` | `step_gym_session_api_gym_sessions__sessionId__step_post` | 推进一步（施加水平冲量） |
 | `GET` | `/api/health` | `health_api_health_get` | 存活探针 |
 | `GET` | `/api/knowledge/entries` | `list_entries_api_knowledge_entries_get` | 列表或检索资料（多关键词 OR，命中按权重+时间衰减排序） |
@@ -98,6 +99,7 @@
 - `GET /api/gym/sessions/{sessionId}/logs`：X-Owner-Token
 - `GET /api/gym/sessions/{sessionId}/logs/{logId}`：X-Owner-Token
 - `POST /api/gym/sessions/{sessionId}/reset`：X-Owner-Token
+- `GET /api/gym/sessions/{sessionId}/scene`：X-Owner-Token
 - `POST /api/gym/sessions/{sessionId}/step`：X-Owner-Token
 - `GET /api/knowledge/entries`：X-Owner-Token
 - `POST /api/knowledge/entries`：X-Owner-Token
@@ -139,6 +141,7 @@
 - `GET /api/gym/sessions/{sessionId}/logs`：items*、total*、hasOlder*、hasNewer*
 - `GET /api/gym/sessions/{sessionId}/logs/{logId}`：id*、ts*、ownerToken*、sessionId*、agentUuid、roundIndex*、stepIndex*、forceX*、forceZ*、forceLimit*、applied*、errorCode*、distance*、reward*、terminated*、truncated*、latencyMs*、source、sourceMeta、agentPosition、hasSnapshot、snapshot
 - `POST /api/gym/sessions/{sessionId}/reset`：observation*、reward*、terminated*、truncated*、effectiveParams*、droppedParamKeys*、defaultedParamKeys*、forceLimit*、forceLimits
+- `GET /api/gym/sessions/{sessionId}/scene`：scene*、agentUuid、target*、maxSteps*、agents
 - `POST /api/gym/sessions/{sessionId}/step`：observation*、reward*、terminated*、truncated*、info*
 - `GET /api/knowledge/entries`：items*
 - `POST /api/knowledge/entries`：id*、title*、content*、tags*、importance*、createdAt*、updatedAt*、lastAccessedAt*

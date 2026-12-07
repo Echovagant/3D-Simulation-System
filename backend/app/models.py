@@ -448,6 +448,31 @@ class KnowledgeEntry(Base):
     )
 
 
+class GymSessionScene(Base):
+    """一个 Gym 会话的场地留档（建会话时写入）。
+
+    会话本身是内存态：进程重启即清空，评测 run 跑完也会销毁。把场地
+    （场景文档 + 目标点 + 步数上限）留在库里，之后凭 sessionId 就能在 3D 视口
+    回放——外部程序建的会话、后端重启后的会话、评测销毁后的会话都一样。
+    """
+
+    __tablename__ = "gym_session_scenes"
+
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_token: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    # 完整的前端场景文档（物体位置、几何类型、尺寸）；序列化大小有上限（gym_scenes）
+    scene: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+    agent_uuid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    target_x: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    target_z: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    max_steps: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
+    # 多智能体的目标点清单：[{uuid, target: {x, z}}]；单智能体为空数组
+    agents: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class GymStepLog(Base):
     """gym 的一步动作留档。
 

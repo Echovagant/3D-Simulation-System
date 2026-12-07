@@ -27,16 +27,19 @@ from app.db import get_session
 from app.errors import ApiError
 from app.routers.llm import require_owner_token
 from app.schemas import (
+    GymAgentSpec,
     GymResetResponse,
     GymSessionCreated,
     GymSessionCreateRequest,
+    GymSessionSceneResponse,
     GymSessionSummary,
     GymStepLogItem,
     GymStepLogPage,
     GymStepRequest,
     GymStepResponse,
+    GymTarget,
 )
-from app.services import gym_audit, gym_service
+from app.services import gym_audit, gym_scenes, gym_service
 
 router = APIRouter(prefix="/gym", tags=["gym"])
 
@@ -50,6 +53,7 @@ router = APIRouter(prefix="/gym", tags=["gym"])
 def create_gym_session(
     payload: GymSessionCreateRequest,
     owner_token: str = Depends(require_owner_token),
+    db: Session = Depends(get_session),
 ) -> GymSessionCreated:
     session = gym_service.create_session(
         payload.scene,
@@ -64,6 +68,22 @@ def create_gym_session(
             if payload.agents
             else None
         ),
+    )
+    # 场地留档：会话是内存态，评测销毁 / 后端重启 / 外部程序建的会话，
+    # 之后都还能凭 sessionId 取回场地在 3D 视口里回放
+    gym_scenes.record_scene(
+        db,
+        session_id=session.session_id,
+        owner_token=owner_token,
+        scene=session.scene,
+        agent_uuid=session.agent_uuid,
+        target_x=session.target_x,
+        target_z=session.target_z,
+        max_steps=session.max_steps,
+        agents=[
+            {"uuid": state.uuid, "target": {"x": state.target_x, "z": state.target_z}}
+            for state in session.agents
+        ],
     )
     agent = session.agent
     if agent is None or agent.body is None:
@@ -129,6 +149,33 @@ async def step_gym_session(
         source=payload.source.model_dump(by_alias=True) if payload.source is not None else None,
     )
     return GymStepResponse(**result)
+
+
+@router.get(
+    "/sessions/{sessionId}/scene",
+    response_model=GymSessionSceneResponse,
+    summary="取一个会话的场地留档（销毁 / 重启后仍能回放）",
+)
+def get_gym_session_scene(
+    session_id: str = Path(alias="sessionId"),
+    owner_token: str = Depends(require_owner_token),
+    db: Session = Depends(get_session),
+) -> GymSessionSceneResponse:
+    # 按 owner + sessionId 取，越权与不存在同样 404——不依赖内存里的会话
+    row = gym_scenes.get_scene(db, owner_token, session_id)
+    if row is None:
+        raise ApiError(
+            status_code=404,
+            code="gym_session_not_found",
+            message="这个会话不存在，或不是当前 owner 的",
+        )
+    return GymSessionSceneResponse(
+        scene=row.scene,
+        agent_uuid=row.agent_uuid,
+        target=GymTarget(x=row.target_x, z=row.target_z),
+        max_steps=row.max_steps,
+        agents=[GymAgentSpec(**item) for item in row.agents],
+    )
 
 
 @router.get(
