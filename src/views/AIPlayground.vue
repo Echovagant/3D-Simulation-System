@@ -188,6 +188,7 @@ import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import ViewportState from '@/components/common/ViewportState.vue'
 import { applyCinematicRenderer, applySceneAtmosphere } from '@/config/scenePresentation'
 import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
+import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
 import { useRouter } from 'vue-router'
 import * as THREE from 'three'
 import { useThree } from '@/composables/useThree'
@@ -273,6 +274,8 @@ const getSnapshot = (agentId: string) => ai.buildSnapshot(agentId)
 let animationId: number | null = null
 /** 页面是否已经卸载——异步初始化期间用它挡住"卸载后仍启动动画循环" */
 let isUnmounted = false
+/** 环境反射 + SMAA + 质量档位的统一入口 */
+let enhancement: ViewportEnhancement | null = null
 const clock = new THREE.Clock()
 
 /** 相机初始机位（也是 R 键的复位目标） */
@@ -374,6 +377,13 @@ const initializeScene = async () => {
     camera.setCameraFov(DEFAULT_CAMERA_FOV)
     scene.initScene()
     renderer.initRenderer(viewportRef.value)
+    // 统一接入环境反射（PMREM/RoomEnvironment）与 SMAA；质量档位默认 medium
+    enhancement = await enhanceViewport(
+      three.renderer.value!,
+      three.scene.value!,
+      three.camera.value!,
+      { quality: 'medium' },
+    )
     controls.initControls()
     controls.setTarget(
       arenaFraming.target.x,
@@ -439,8 +449,10 @@ const startAnimationLoop = () => {
     // 推进智能体运动：内部按固定步长（1/60 秒）切分，逐步施加转向冲量并步进物理引擎
     ai.updateAgents(delta)
 
-    // 渲染场景
-    if (three.renderer.value && three.scene.value && three.camera.value) {
+    // 渲染场景：统一走环境反射 + SMAA 的后处理链
+    if (enhancement) {
+      enhancement.render()
+    } else if (three.renderer.value && three.scene.value && three.camera.value) {
       three.renderer.value.render(three.scene.value, three.camera.value)
     }
   }
@@ -451,6 +463,8 @@ const cleanup = () => {
   if (animationId) window.cancelAnimationFrame(animationId)
   animationId = null
   pressedKeys.clear()
+  enhancement?.dispose()
+  enhancement = null
   ai.cleanup()
   three.disposeThree()
 }
@@ -458,8 +472,14 @@ const cleanup = () => {
 onMounted(() => {
   // 初始化是异步的（Rapier 要先加载 WASM），失败会在内部记日志
   void initializeScene()
-  // 窗口resize监听
-  const handleResize = () => renderer.handleResize()
+  // 窗口resize监听：renderer 与后处理链的尺寸都要同步
+  const handleResize = () => {
+    renderer.handleResize()
+    const element = three.renderer.value?.domElement.parentElement
+    if (element && enhancement) {
+      enhancement.setSize(element.clientWidth, element.clientHeight)
+    }
+  }
   window.addEventListener('resize', handleResize)
   window.addEventListener('keydown', handleKeyDown)
   window.addEventListener('keyup', handleKeyUp)

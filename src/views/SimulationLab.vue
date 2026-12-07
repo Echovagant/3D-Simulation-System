@@ -516,6 +516,8 @@ import { usePhysics } from '@/composables/usePhysics'
 import { simulationConfig } from '@/config/simulation'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
+import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import { loadGlbModel } from '@/utils/glbLoader'
 
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
 import { applyCinematicRenderer, createGrid } from '@/config/scenePresentation'
@@ -571,6 +573,8 @@ let renderer: THREE.WebGLRenderer
 let animationId: number | null = null
 /** 暂停时是否需要重画：相机交互、resize、场景修改都会置位 */
 let needsRender = true
+/** 环境反射 + SMAA + 质量档位的统一入口 */
+let enhancement: ViewportEnhancement | null = null
 let orbitControls: OrbitControls | null = null
 let raycaster: THREE.Raycaster
 let mouse: THREE.Vector2
@@ -1040,7 +1044,8 @@ const render = () => {
   // 渲染场景：播放中、视角刚变过、或场景被改过才重画；
   // 暂停且没有交互时不每帧空转渲染（省电，也不和后台任务抢 GPU）
   if (isPlaying.value || controlsChanged || needsRender) {
-    renderer.render(scene, camera)
+    if (enhancement) enhancement.render()
+    else renderer.render(scene, camera)
     needsRender = false
   }
 
@@ -1964,6 +1969,39 @@ const createDemoScene = () => {
   demoObjects.forEach((objData) => {
     createPhysicsObject(objData)
   })
+
+  // 资产可用时把基础几何体换成更有细节的 GLB 模型；
+  // 保留物体名称、位置与物理属性，加载失败就保留基础几何体
+  void replaceDemoWithGlb()
+}
+
+/** 默认演示的 GLB 替换：只换外观，不改物体名称/位置/物理属性 */
+const replaceDemoWithGlb = async (): Promise<void> => {
+  if (!scene) return
+  const replacements = [
+    { url: '/assets/models/characters/robot.glb', name: '演示立方体' },
+    { url: '/assets/models/characters/drone.glb', name: '演示球体' },
+    { url: '/assets/models/characters/mech.glb', name: '演示圆柱' },
+  ]
+  for (const item of replacements) {
+    try {
+      const model = await loadGlbModel(item.url)
+      if (labDisposed) return
+      const target = scene.getObjectByName(item.name)
+      if (!target) continue
+      model.position.copy(target.position)
+      model.name = item.name
+      model.userData = { ...target.userData }
+      model.traverse((child) => {
+        if (child instanceof THREE.Mesh) child.castShadow = true
+      })
+      scene.remove(target)
+      scene.add(model)
+      needsRender = true
+    } catch {
+      // 资产不可用就保留基础几何体，不阻断演示
+    }
+  }
 }
 
 /** 实验配置在 localStorage 里的键名 */
@@ -2220,6 +2258,8 @@ const runInitSteps = async () => {
     setInitStage('创建 3D 视图…')
     try {
       initThree()
+      // 统一接入环境反射（PMREM/RoomEnvironment）与 SMAA；质量档位默认 medium
+      enhancement = await enhanceViewport(renderer, scene, camera, { quality: 'medium' })
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).replace(/[。.]$/, '')
       throw new Error(
@@ -2331,6 +2371,10 @@ onUnmounted(() => {
     gridHelper = null
   }
 
+  // 释放环境反射与后处理资源
+  enhancement?.dispose()
+  enhancement = null
+
   // 清理渲染器：dispose() 不会归还 WebGL 上下文，必须显式 forceContextLoss，
   // 否则实验室 → 编辑器来回切会不断累积上下文。
   if (renderer) {
@@ -2347,6 +2391,7 @@ const handleResize = () => {
   camera.aspect = width / height
   camera.updateProjectionMatrix()
   renderer.setSize(width, height, false)
+  enhancement?.setSize(width, height)
   // 本页渲染循环仅在仿真运行时跑：resize 清空 drawing buffer 后，
   // 静态状态必须立即补一帧渲染，否则画布黑屏直到下次仿真启动。
   sceneEditorStore.renderState.needsUpdate = true

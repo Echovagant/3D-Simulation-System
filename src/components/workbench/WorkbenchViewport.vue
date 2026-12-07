@@ -45,7 +45,8 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
-import { SCENE_PRESENTATION, applySceneAtmosphere } from '@/config/scenePresentation'
+import { SCENE_PRESENTATION, MATERIAL_PRESETS, applySceneAtmosphere } from '@/config/scenePresentation'
+import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
 import type { GymObservation } from '@/services/api/gymWorkbench'
 import type { TrailPoint } from '@/services/gym/stepTrace'
 import type { ViewportHud } from '@/stores/gymWorkbenchStore'
@@ -88,6 +89,7 @@ let renderer: THREE.WebGLRenderer | null = null
 let threeScene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let controls: OrbitControls | null = null
+let enhancement: ViewportEnhancement | null = null
 let objectGroup: THREE.Group | null = null
 let targetGroup: THREE.Group | null = null
 let trailLine: THREE.Line | null = null
@@ -131,11 +133,12 @@ const makeObjectMesh = (item: ViewportModel['objects'][number]): THREE.Mesh => {
       Math.max(0.05, scale.z),
     )
   }
+  const materialPreset = item.isAgent ? MATERIAL_PRESETS.agent : MATERIAL_PRESETS.basic
   const material = new THREE.MeshStandardMaterial({
     color: item.isAgent ? 0xf5b942 : 0x7d8b9c,
     emissive: item.isAgent ? 0x5a3c00 : 0x000000,
-    roughness: SCENE_PRESENTATION.materialRoughness,
-    metalness: SCENE_PRESENTATION.materialMetalness,
+    roughness: materialPreset.roughness,
+    metalness: materialPreset.metalness,
     transparent: item.done,
     opacity: item.done ? 0.35 : 1,
   })
@@ -283,6 +286,7 @@ const resize = (): void => {
   lastWidth = width
   lastHeight = height
   renderer.setSize(width, height, false)
+  enhancement?.setSize(width, height)
   camera.aspect = width / height
   camera.updateProjectionMatrix()
 }
@@ -300,7 +304,7 @@ const scheduleResize = (): void => {
   }, 220)
 }
 
-const init = (): void => {
+const init = async (): Promise<void> => {
   if (!host.value) return
   // jsdom / 老浏览器没有 WebGL 构造器：直接降级，不去触发无意义的上下文创建
   if (
@@ -390,6 +394,8 @@ const init = (): void => {
   objectGroup = new THREE.Group()
   targetGroup = new THREE.Group()
   threeScene.add(objectGroup, targetGroup)
+  // 统一接入环境反射（PMREM/RoomEnvironment）与 SMAA；质量档位默认 medium
+  enhancement = await enhanceViewport(renderer, threeScene, camera, { quality: 'medium' })
   rebuildModel()
   rebuildTrail()
   resize()
@@ -406,12 +412,15 @@ const init = (): void => {
     // 后台标签页不重绘：省 GPU，也避免和背景/其他页面抢上下文
     if (document.hidden) return
     controls?.update()
-    if (renderer && threeScene && camera) renderer.render(threeScene, camera)
+    if (enhancement) enhancement.render()
+    else if (renderer && threeScene && camera) renderer.render(threeScene, camera)
   }
   loop()
 }
 
-onMounted(init)
+onMounted(() => {
+  void init()
+})
 
 watch(model, rebuildModel, { deep: true })
 watch(() => props.trail, rebuildTrail, { deep: true })
@@ -428,6 +437,8 @@ onBeforeUnmount(() => {
   objectMeshes.clear()
   targetMeshes.clear()
   disposeTrail()
+  enhancement?.dispose()
+  enhancement = null
   renderer?.dispose()
   // 归还 WebGL 上下文：只 dispose 不 forceContextLoss 时，反复进出 AI 实验室
   // 会把上下文预算耗光，后面进入编辑器/实验室就可能拿不到新的 context

@@ -27,6 +27,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, nextTick, type Ref } from 'vue'
+import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
 import * as THREE from 'three'
 import type { Scene, Camera, WebGLRenderer, Object3D } from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls'
@@ -193,6 +194,8 @@ const MAX_INIT_RETRIES = 10
 /** ResizeObserver 的防抖句柄：容器宽度过渡期间每帧触发，合帧到过渡结束 */
 let resizeDebounce: number | null = null
 const isUnmounted = ref(false)
+/** 环境反射 + SMAA + 质量档位的统一入口 */
+let enhancement: ViewportEnhancement | null = null
 
 // 调试日志已移除
 
@@ -263,6 +266,16 @@ const initRenderer = () => {
 
   // 更新本地引用
   localRenderer.value = props.renderer
+
+  // 环境反射 + SMAA：renderer 就绪后创建；卸载时由 onUnmounted 释放
+  if (!enhancement && props.scene && props.camera && props.renderer) {
+    void enhanceViewport(props.renderer, props.scene, props.camera, { quality: 'medium' }).then(
+      (instance) => {
+        if (isUnmounted.value) instance.dispose()
+        else enhancement = instance
+      },
+    )
+  }
 }
 
 /**
@@ -297,11 +310,12 @@ const renderLoop = (timestamp?: number) => {
     }
   }
 
-  // 渲染场景
+  // 渲染场景：统一走环境反射 + SMAA 的后处理链
   if (import.meta.env.DEV) {
     // 开发环境下测量单帧渲染耗时，超过 16ms（60fps 帧预算）时记入 store 并广播
     const startTime = performance.now()
-    props.renderer.render(props.scene, props.camera)
+    if (enhancement) enhancement.render()
+    else props.renderer.render(props.scene, props.camera)
     const renderTime = performance.now() - startTime
 
     if (renderTime > 16) {
@@ -322,7 +336,8 @@ const renderLoop = (timestamp?: number) => {
     }
   } else {
     // 生产环境直接渲染
-    props.renderer.render(props.scene, props.camera)
+    if (enhancement) enhancement.render()
+    else props.renderer.render(props.scene, props.camera)
   }
 
   animationFrameId = requestAnimationFrame(renderLoop)
@@ -898,6 +913,7 @@ const handleResize = () => {
   if (clientWidth <= 0 || clientHeight <= 0) return
 
   props.renderer.setSize(clientWidth, clientHeight, false)
+  enhancement?.setSize(clientWidth, clientHeight)
 
   // 发送事件让父组件更新相机，而不是直接修改props
   // 仅对透视相机/正交相机处理aspect（解决"updateProjectionMatrix不存在"的问题）
@@ -1007,6 +1023,10 @@ onUnmounted(() => {
   endGizmoDrag()
   disposeTransformControls()
   removeGizmoPivot()
+
+  // 释放环境反射与后处理资源
+  enhancement?.dispose()
+  enhancement = null
 
   // 停止尺寸监听
   if (resizeObserver) {

@@ -47,6 +47,25 @@ export const SCENE_PRESENTATION = {
 } as const
 
 /**
+ * 材质质量分档：不再对所有物体一刀切。
+ *
+ * 配合 PMREM 环境反射才有意义：金属档需要环境贴图才看得出金属感，
+ * 没有环境反射时高金属度会发黑（所以 low 档位不启用 detailedMaterials）。
+ */
+export const MATERIAL_PRESETS = {
+  /** 基础几何体：低金属度 + 中粗糙度，避免塑料感 */
+  basic: { metalness: SCENE_PRESENTATION.materialMetalness, roughness: SCENE_PRESENTATION.materialRoughness },
+  /** 金属件：高金属度 + 低粗糙度，配合环境反射才有金属感 */
+  metal: { metalness: 0.85, roughness: 0.28 },
+  /** 橡胶/哑光：低金属度 + 高粗糙度 */
+  matte: { metalness: 0.0, roughness: 0.9 },
+  /** 受控智能体：略高金属度 + 中低粗糙度，与金色高亮配套 */
+  agent: { metalness: 0.35, roughness: 0.42 },
+} as const
+
+export type MaterialPresetName = keyof typeof MATERIAL_PRESETS
+
+/**
  * 背景渐变（上深下更深）。
  *
  * 纯色背景会让整个画面像「工程视图」；一层很轻的垂直渐变就能把天空/地面
