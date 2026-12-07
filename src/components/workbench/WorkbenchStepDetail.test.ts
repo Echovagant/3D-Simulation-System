@@ -142,6 +142,19 @@ describe('WorkbenchStepDetail', () => {
     wrapper.unmount()
   })
 
+  it('提示词版本号：在 @ 之后换行，值不丢（停靠栏里占两行）', () => {
+    const wrapper = mountDetail({
+      source: 'llm',
+      sourceMeta: { model: 'stub-model', promptVersion: 'force-decision@789cd30f21f2' },
+    })
+    const version = wrapper.find('[data-testid="wb-prompt-version"]')
+    expect(version.exists()).toBe(true)
+    // 值完整不丢；@ 后面给了换行机会，停靠栏里占两行而不是把哈希折成三行
+    expect(version.text()).toBe('force-decision@789cd30f21f2')
+    expect(version.find('wbr').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('团队步：每个智能体各自的原话与模型，不再一批动作共用一份来源', () => {
     const a = mountDetail({
       source: 'llm',

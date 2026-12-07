@@ -84,7 +84,13 @@
     <dl v-if="sourceDetailLines(row).length" class="wb-detail-list">
       <div v-for="line in sourceDetailLines(row)" :key="line.label" class="wb-detail-row">
         <dt>{{ line.label }}</dt>
-        <dd>{{ line.value }}</dd>
+        <!-- 提示词版本号在窄停靠栏里会折成三行：改成只在 @ 之后换行，两行读得完整 -->
+        <dd v-if="line.label === '提示词'" class="wb-prompt-version" data-testid="wb-prompt-version">
+          <template v-for="(part, index) in line.value.split('@')" :key="index">
+            <span v-if="index > 0">@</span><wbr v-if="index > 0" />{{ part }}
+          </template>
+        </dd>
+        <dd v-else>{{ line.value }}</dd>
       </div>
     </dl>
     <p v-else-if="row.source === null" class="wb-step-muted">
@@ -294,6 +300,12 @@ const formatForce = (value: number): string =>
 
 .wb-step-calls {
   margin-top: 6px;
+}
+
+/* 提示词版本号：只在 @ 之后换行（wbr），不把内容哈希拆成三行 */
+.wb-prompt-version {
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .wb-step-error {
