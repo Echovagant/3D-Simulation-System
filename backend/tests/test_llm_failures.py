@@ -1,4 +1,4 @@
-"""第 3 条 3a：失败分类、厂商留证、网络失败同厂商自动重试一次。
+"""失败分类、厂商留证、网络失败同厂商自动重试一次。
 
 **不联网、不碰真 key**：厂商端点一律是 ``httpx.MockTransport`` 装的替身。
 以前域名解析失败、连不上、超时全记成 ``upstream_unreachable``，回落只有
@@ -152,7 +152,7 @@ def test_dns_failure_is_not_a_plain_connect_failure() -> None:
     exception.__cause__ = socket.gaierror(-2, "Name or service not known")
     assert llm_failures.kind_for_request_error(exception) is FailureKind.DNS_FAILED
     assert llm_failures.error_code_for_kind(FailureKind.DNS_FAILED) == "upstream_dns_failed"
-    # 与超时是两句不同的话（验收第 4 条）
+    # 与超时是两句不同的话
     assert llm_failures.label(FailureKind.DNS_FAILED) != llm_failures.label(FailureKind.TIMEOUT)
 
 

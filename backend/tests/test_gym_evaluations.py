@@ -590,7 +590,7 @@ def test_worker_cites_no_model_on_rule_fallback_steps(
         }
         assert "providerId" not in meta
         assert "model" not in meta
-        # 第 3 条新增：这一步为什么没听模型的，写清种类与原话，不再是只有 fallback: true
+        # 这一步为什么没听模型的，写清种类与原话，不再是只有 fallback: true
         assert meta["fallbackReason"]["kind"] == "empty_content"
         assert meta["fallbackReason"]["message"] == "模型返回空内容"
     # 评测结果按运行汇总「原因 × 次数」：6 步都是空回复，不再只有「回落率 100%」

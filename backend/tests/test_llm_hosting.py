@@ -1009,7 +1009,7 @@ def test_call_records_hold_no_secret_and_only_metadata(
         "promptTokens",
         "completionTokens",
         "errorCode",
-        # 第 3 条补的留证：厂商状态码、脱敏原话、失败种类、第几次尝试（成功时都是 None）
+        # 留证：厂商状态码、脱敏原话、失败种类、第几次尝试（成功时都是 None）
         "providerStatusCode",
         "providerMessage",
         "failureKind",

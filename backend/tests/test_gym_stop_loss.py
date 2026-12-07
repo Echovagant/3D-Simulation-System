@@ -1,4 +1,4 @@
-"""路 3 · 停损可配置：goalRadius 与 stallLimit。
+"""停损可配置：goalRadius 与 stallLimit。
 
 stallLimit = 连续多少步没有进展就提前停止（0 = 不启用，跑满 maxSteps）；
 goalRadius = 目标半径（缺省与全局 GOAL_RADIUS 一致）。

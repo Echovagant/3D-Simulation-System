@@ -1,4 +1,4 @@
-"""第 3 条 3d 的活体验证：假 Key 走**真实**的 401 链路。
+"""回落留证的活体验证：假 Key 走**真实**的 401 链路。
 
 做什么：
 - 起一个本地假厂商（真 HTTP 服务），对每次调用都回 ``401 {"error":{"message":"login fail: …"}}``；
@@ -7,7 +7,7 @@
 - 起真后端（uvicorn，独立端口、独立临时 SQLite，跑 alembic upgrade head 到 0015）；
 - 用 worker 的真函数 ``_run_one`` 跑一个 LLM 评测 run（不经过 Redis，与 worker 同代码路径）。
 
-验什么（对应第 3 条验收）：
+验什么：
 - 审计行的 ``sourceMeta.fallbackReason`` 是「厂商拒绝（401）」的结构，原话带 login fail；
 - run 的 ``fallbackReasons`` 按「原因 × 次数」汇总；
 - 调用记录带厂商状态码、脱敏原话、失败种类、第几次尝试；
