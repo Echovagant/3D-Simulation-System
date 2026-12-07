@@ -21,7 +21,7 @@ export interface ProposalProvenance {
   raw: string
   clamped: boolean
   original: { forceX: number; forceZ: number } | null
-  references: Array<{ id: number; title: string }>
+  references: Array<{ id: number; title: string; source?: 'knowledge' | 'memory' }>
   usage?: { promptTokens?: number; completionTokens?: number }
   promptVersion?: string
   /** 走托管通道时，这次请求对应的调用记录行号（成败不论） */
@@ -204,6 +204,9 @@ export const sourceDetailLines = (
   }
   if (meta.references && meta.references.length > 0) {
     lines.push({ label: '资料', value: `注入 ${meta.references.length} 条（id ${meta.references.join('、')}）` })
+  }
+  if (meta.memoryIds && meta.memoryIds.length > 0) {
+    lines.push({ label: '记忆', value: `注入 ${meta.memoryIds.length} 条（id ${meta.memoryIds.join('、')}）` })
   }
   if (meta.raw) lines.push({ label: '模型原话', value: meta.raw })
   return lines
@@ -457,8 +460,20 @@ export const provenanceOfProposal = (proposal: ProposalProvenance): GymStepSourc
     ...(promptTokens !== undefined ? { promptTokens } : {}),
     ...(completionTokens !== undefined ? { completionTokens } : {}),
     raw: proposal.raw,
-    ...(proposal.references.length > 0
-      ? { references: proposal.references.map((item) => item.id) }
+    // 资料条目与程序性记忆分开留档：事后才分得清「这一步参考了哪条经验」
+    ...(proposal.references.some((item) => item.source !== 'memory')
+      ? {
+          references: proposal.references
+            .filter((item) => item.source !== 'memory')
+            .map((item) => item.id),
+        }
+      : {}),
+    ...(proposal.references.some((item) => item.source === 'memory')
+      ? {
+          memoryIds: proposal.references
+            .filter((item) => item.source === 'memory')
+            .map((item) => item.id),
+        }
       : {}),
     ...(proposal.auditIds && proposal.auditIds.length > 0
       ? { callAuditIds: proposal.auditIds }

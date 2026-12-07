@@ -636,6 +636,8 @@ class GymStepSource(ApiModel):
     job_id: str | None = Field(default=None, max_length=64)
     # 这次决策注入的资料条目 id
     references: list[int] | None = Field(default=None, max_length=16)
+    # 这次决策注入的程序性记忆 id（审计提炼出的经验）
+    memory_ids: list[int] | None = Field(default=None, max_length=16)
     # 托管调用记录的行号（llm_call_audit.id），按尝试的先后；自带 Key 直连时没有
     call_audit_ids: list[Annotated[int, Field(ge=1)]] | None = Field(default=None, max_length=16)
     # 团队运行：逐个智能体各自的明细（模型、原话、收窄、用量、调用记录行号）。

@@ -197,6 +197,8 @@ let sessionsNow: Array<{
 let knowledgeNow: KnowledgeItem[] = []
 /** 资料检索是否失败（验证「检索失败不拦决策」） */
 let knowledgeFails = false
+/** 程序性记忆注册表（默认空；用例里按需塞） */
+let memoriesNow: Array<Record<string, unknown>> = []
 
 const installFetch = (): ReturnType<typeof vi.fn> => {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -265,6 +267,9 @@ const installFetch = (): ReturnType<typeof vi.fn> => {
       sessionsNow = []
       return jsonResponse(null, 204)
     }
+    if (path === '/api/memory' && method === 'GET') {
+      return jsonResponse({ items: memoriesNow })
+    }
     if (path === '/api/knowledge/entries' && method === 'GET') {
       if (knowledgeFails) {
         return jsonResponse(
@@ -305,6 +310,7 @@ describe('gymWorkbenchStore', () => {
     sessionsNow = []
     knowledgeNow = []
     knowledgeFails = false
+    memoriesNow = []
     logsNow = [logItem()]
     snapshotsNow = {}
     sceneFails = false
@@ -994,7 +1000,9 @@ describe('gymWorkbenchStore', () => {
       const ok = await store.autoDecide()
 
       expect(ok).toBe(true)
-      expect(store.lastProposal?.references).toEqual([{ id: 9, title: '力控经验' }])
+      expect(store.lastProposal?.references).toEqual([
+        { id: 9, title: '力控经验', source: 'knowledge' },
+      ])
 
       const [messages] = invoke.mock.calls[0] as [
         Array<{ role: string; content: string }>,
@@ -1007,6 +1015,63 @@ describe('gymWorkbenchStore', () => {
         { title: '力控经验', content: '接近目标时减小力度，避免冲过头。' },
       ])
       expect(messages[0].content).toContain('references')
+    })
+
+    it('程序性记忆也注入决策：提示词带经验，留档 memoryIds 与资料分开', async () => {
+      const fetchMock = installFetch()
+      knowledgeNow = [
+        {
+          id: 9,
+          title: '力控经验',
+          content: '接近目标时减小力度，避免冲过头。',
+          tags: 'gym, 力控',
+          importance: 0.8,
+          createdAt: '2026-11-23T10:00:00',
+          updatedAt: '2026-11-23T10:00:00',
+          lastAccessedAt: '2026-11-23T10:00:00',
+        },
+      ]
+      memoriesNow = [
+        {
+          id: 3,
+          kind: 'procedural',
+          content: '上次一直向右推飞出去了，这次先小力。',
+          source: 'audit_distilled',
+          importance: 0.9,
+          dedupeKey: null,
+          createdAt: '2026-12-01T10:00:00',
+          lastAccessedAt: '2026-12-01T10:00:00',
+        },
+      ]
+      const store = useGymWorkbenchStore()
+      await store.createSession({ scene: { objects: [{}] } })
+      const invoke = stubInvokeOk('{"forceX": 5, "forceZ": 0}')
+
+      expect(await store.autoDecide()).toBe(true)
+
+      const [messages] = invoke.mock.calls[0] as [
+        Array<{ role: string; content: string }>,
+        number,
+      ]
+      const payload = JSON.parse(messages[1].content) as {
+        references: Array<{ title: string; content: string }>
+      }
+      // 资料与程序性记忆都进了提示词
+      expect(payload.references.map((item) => item.title)).toEqual([
+        '力控经验',
+        '记忆#3（procedural）',
+      ])
+      expect(payload.references[1].content).toContain('上次一直向右推飞出去了')
+
+      // 留档分开：资料条目 id 与记忆 id 各归各，不混在一个数组里
+      const stepCall = fetchMock.mock.calls.find(
+        ([input, init]) => String(input).includes('/step') && init?.method === 'POST',
+      )
+      const body = JSON.parse(String(stepCall?.[1]?.body)) as {
+        source: { references?: number[]; memoryIds?: number[] }
+      }
+      expect(body.source.references).toEqual([9])
+      expect(body.source.memoryIds).toEqual([3])
     })
 
     it('资料检索失败不拦决策：照常出网，引用为空', async () => {
@@ -1344,7 +1409,12 @@ describe('gymWorkbenchStore', () => {
       expect(context.provider).toBe('minimax')
       expect(context.model).toBe(llmStore.model)
       expect(context.references).toEqual([
-        { id: 9, title: '力控经验', content: '接近目标时减小力度，避免冲过头。' },
+        {
+          id: 9,
+          title: '力控经验',
+          content: '接近目标时减小力度，避免冲过头。',
+          source: 'knowledge',
+        },
       ])
       expect(context.messages.map((message) => message.role)).toEqual(['system', 'user'])
       expect(context.messages[0].content).toContain('references')

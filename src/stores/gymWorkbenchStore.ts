@@ -89,8 +89,8 @@ export interface GymProposalRecord {
   clamped: boolean
   /** 收窄前的原始提议（clamped 为 true 时才有值） */
   original: { forceX: number; forceZ: number } | null
-  /** 本次决策注入的领域资料（id + 标题，面板展示用） */
-  references: Array<{ id: number; title: string }>
+  /** 本次决策注入的领域资料（id + 标题，面板展示用）；source 区分资料条目与程序性记忆 */
+  references: Array<{ id: number; title: string; source?: 'knowledge' | 'memory' }>
   /** 是否已经送进执行面（送了但 422/网络失败也算送过，executed 为 false） */
   executed: boolean
   /** 托管通道的 token 用量（自带 Key 直连时没有） */
@@ -764,19 +764,35 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
    * 决策照常出网——不能让「资料库没拉起来」变成「LLM 不能用」。
    */
   const fetchDecisionReferences = async (): Promise<GymKnowledgeReference[]> => {
-    try {
-      const result = await listKnowledge(llmStore.ownerToken, {
+    // 资料索引与程序性记忆（审计提炼出的经验）都是增强，不是前置依赖：
+    // 任一检索失败都返回空，决策照常出网——不能让「资料库没拉起来」变成「LLM 不能用」
+    const [knowledge, memories] = await Promise.all([
+      listKnowledge(llmStore.ownerToken, {
         query: KNOWLEDGE_DECISION_QUERY,
         limit: KNOWLEDGE_DECISION_LIMIT,
-      })
-      return result.items.map((item) => ({
+      }).catch(() => null),
+      searchMemoriesApi(llmStore.ownerToken, KNOWLEDGE_DECISION_QUERY, KNOWLEDGE_DECISION_LIMIT).catch(
+        () => null,
+      ),
+    ])
+    const references: GymKnowledgeReference[] = []
+    for (const item of knowledge?.items ?? []) {
+      references.push({
         id: item.id,
         title: item.title,
         content: item.content,
-      }))
-    } catch {
-      return []
+        source: 'knowledge',
+      })
     }
+    for (const item of memories?.items ?? []) {
+      references.push({
+        id: item.id,
+        title: `记忆#${item.id}（${item.kind}）`,
+        content: item.content,
+        source: 'memory',
+      })
+    }
+    return references.slice(0, KNOWLEDGE_DECISION_LIMIT * 2)
   }
 
   /**
@@ -852,7 +868,7 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
         raw: proposal.raw,
         clamped: proposal.clamped,
         original: proposal.original,
-        references: context.references.map(({ id, title }) => ({ id, title })),
+        references: context.references.map(({ id, title, source }) => ({ id, title, source })),
         executed: false,
         ...(proposal.usage ? { usage: proposal.usage } : {}),
         ...(proposal.promptVersion ? { promptVersion: proposal.promptVersion } : {}),

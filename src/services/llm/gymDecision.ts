@@ -36,6 +36,8 @@ export interface GymKnowledgeReference {
   id: number
   title: string
   content: string
+  /** 这条是资料库的条目，还是一条程序性记忆（审计提炼出的经验）；缺省是资料 */
+  source?: 'knowledge' | 'memory'
 }
 
 /** 决策快照：喂给模型的全部输入（与 GymObservation 解耦，字段收敛到决策需要的） */

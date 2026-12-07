@@ -102,6 +102,8 @@ export interface GymStepSource {
   jobId?: string
   /** 这次决策注入的资料条目 id */
   references?: number[]
+  /** 这次决策注入的程序性记忆 id（审计提炼出的经验） */
+  memoryIds?: number[]
   /**
    * 托管调用记录的行号，按尝试的先后（故障转移里失败的尝试也在内）。
    * 走托管通道时由 /api/llm/complete 回传，原样带上；自带 Key 直连时没有。
