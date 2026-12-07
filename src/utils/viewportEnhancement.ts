@@ -29,6 +29,8 @@ export interface ViewportEnhancementOptions {
   ground?: THREE.Mesh | null
   grid?: THREE.Object3D | null
   gridVisible?: boolean
+  /** 是否用预设覆盖灯光；编辑器由右侧面板控制灯光时传 false */
+  applyLights?: boolean
 }
 
 export interface ViewportEnhancement {
@@ -60,6 +62,7 @@ export const enhanceViewport = async (
       ground: options.ground,
       grid: options.grid,
       gridVisible,
+      applyLights: options.applyLights,
     })
   }
   applyPreset()

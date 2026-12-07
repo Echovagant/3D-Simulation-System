@@ -41,6 +41,8 @@ export interface SceneEnvironmentApplyOptions {
   grid?: THREE.Object3D | null
   /** 网格开关；默认 true（但网格线会更淡） */
   gridVisible?: boolean
+  /** 是否应用预设灯光；编辑器由右侧「环境与灯光」面板负责时传 false，避免两套灯光 */
+  applyLights?: boolean
 }
 
 export const applySceneEnvironmentPreset = (
@@ -71,50 +73,53 @@ export const applySceneEnvironmentPreset = (
     scene.fog = null
   }
 
-  // 灯光：按名字更新或创建，避免单例场景里残留旧参数
-  const upsert = (name: string, create: () => THREE.Light): void => {
-    const existing = scene.getObjectByName(name) as THREE.Light | undefined
-    if (existing) {
-      const next = create()
-      existing.color.copy(next.color)
-      existing.intensity = next.intensity
-      existing.position.copy(next.position)
-      return
+  // 灯光：按名字更新或创建，避免单例场景里残留旧参数。
+  // 编辑器由右侧面板控制灯光时（applyLights=false），这里完全不碰灯光。
+  if (options.applyLights !== false) {
+    const upsert = (name: string, create: () => THREE.Light): void => {
+      const existing = scene.getObjectByName(name) as THREE.Light | undefined
+      if (existing) {
+        const next = create()
+        existing.color.copy(next.color)
+        existing.intensity = next.intensity
+        existing.position.copy(next.position)
+        return
+      }
+      const light = create()
+      light.name = name
+      scene.add(light)
     }
-    const light = create()
-    light.name = name
-    scene.add(light)
-  }
 
-  upsert('scene-key-light', () => {
-    const light = new THREE.DirectionalLight(preset.lights.keyColor, preset.lights.keyIntensity)
-    light.position.set(12, 24, 12)
-    light.castShadow = true
-    light.shadow.mapSize.set(2048, 2048)
-    light.shadow.bias = -0.0004
-    light.shadow.normalBias = 0.02
-    return light
-  })
-  upsert('scene-fill-light', () => {
-    const light = new THREE.DirectionalLight(preset.lights.fillColor, preset.lights.fillIntensity)
-    light.position.set(-16, 12, -14)
-    return light
-  })
-  upsert('scene-rim-light', () => {
-    const light = new THREE.DirectionalLight(preset.lights.rimColor, preset.lights.rimIntensity)
-    light.position.set(-6, 20, -26)
-    return light
-  })
-  upsert('scene-ambient-light', () => new THREE.AmbientLight(0xffffff, preset.lights.ambientIntensity))
-  upsert(
-    'scene-hemisphere-light',
-    () =>
-      new THREE.HemisphereLight(
-        SCENE_PRESENTATION.hemiSky,
-        SCENE_PRESENTATION.hemiGround,
-        preset.lights.hemiIntensity,
-      ),
-  )
+    upsert('scene-key-light', () => {
+      const light = new THREE.DirectionalLight(preset.lights.keyColor, preset.lights.keyIntensity)
+      light.position.set(12, 24, 12)
+      light.castShadow = true
+      light.shadow.mapSize.set(2048, 2048)
+      light.shadow.bias = -0.0004
+      light.shadow.normalBias = 0.02
+      return light
+    })
+    upsert('scene-fill-light', () => {
+      const light = new THREE.DirectionalLight(preset.lights.fillColor, preset.lights.fillIntensity)
+      light.position.set(-16, 12, -14)
+      return light
+    })
+    upsert('scene-rim-light', () => {
+      const light = new THREE.DirectionalLight(preset.lights.rimColor, preset.lights.rimIntensity)
+      light.position.set(-6, 20, -26)
+      return light
+    })
+    upsert('scene-ambient-light', () => new THREE.AmbientLight(0xffffff, preset.lights.ambientIntensity))
+    upsert(
+      'scene-hemisphere-light',
+      () =>
+        new THREE.HemisphereLight(
+          SCENE_PRESENTATION.hemiSky,
+          SCENE_PRESENTATION.hemiGround,
+          preset.lights.hemiIntensity,
+        ),
+    )
+  }
 
   if (options.ground) {
     const material = options.ground.material as THREE.MeshStandardMaterial

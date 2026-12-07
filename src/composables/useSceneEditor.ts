@@ -341,6 +341,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       0xffffff,
       SCENE_PRESENTATION.ambientIntensity,
     )
+    ambientLight.name = 'scene-ambient-light'
     scene.add(ambientLight)
 
     hemisphereLight = new THREE.HemisphereLight(
@@ -348,12 +349,14 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       SCENE_PRESENTATION.hemiGround,
       SCENE_PRESENTATION.hemiIntensity,
     )
+    hemisphereLight.name = 'scene-hemisphere-light'
     scene.add(hemisphereLight)
 
     const directionalLight = new THREE.DirectionalLight(
       SCENE_PRESENTATION.keyLight,
       SCENE_PRESENTATION.keyIntensity,
     )
+    directionalLight.name = 'scene-key-light'
     directionalLight.position.set(size * 0.28, size * 0.62, size * 0.32)
     directionalLight.castShadow = true
     directionalLight.shadow.mapSize.width = 2048
@@ -371,11 +374,13 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       SCENE_PRESENTATION.fillLight,
       SCENE_PRESENTATION.fillIntensity,
     )
+    fillLight.name = 'scene-fill-light'
     fillLight.position.set(-size * 0.4, size * 0.3, -size * 0.35)
     scene.add(fillLight)
 
     // 轮廓光：从主体背后打冷光，把深色结构的边缘从背景里「描」出来
     rimLight = new THREE.DirectionalLight(SCENE_PRESENTATION.rimLight, SCENE_PRESENTATION.rimIntensity)
+    rimLight.name = 'scene-rim-light'
     rimLight.position.set(-size * 0.15, size * 0.5, -size * 0.65)
     scene.add(rimLight)
   }
@@ -478,6 +483,7 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
     })
 
     groundMesh = new THREE.Mesh(groundGeometry, groundMaterial)
+    groundMesh.name = 'Ground'
     groundMesh.rotation.x = -Math.PI / 2
     groundMesh.receiveShadow = true
     scene.add(groundMesh)

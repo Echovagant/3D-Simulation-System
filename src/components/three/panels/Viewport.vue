@@ -21,7 +21,10 @@
       >
         {{ tool.label }}
       </button>
-      <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
+      <label class="viewport-grid-toggle">
+        <input v-model="gridVisible" type="checkbox" />
+        网格
+      </label>
     </div>
   </div>
 </template>
@@ -29,7 +32,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, nextTick, type Ref } from 'vue'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
-import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
+
 import * as THREE from 'three'
 import type { Scene, Camera, WebGLRenderer, Object3D } from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls'
@@ -198,8 +201,7 @@ let resizeDebounce: number | null = null
 const isUnmounted = ref(false)
 /** 环境反射 + SMAA + 质量档位的统一入口 */
 let enhancement: ViewportEnhancement | null = null
-/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
-const environmentPreset = ref('neutral')
+/** 网格开关：默认关闭，需要时再开；地面始终保留 */
 const gridVisible = ref(false)
 
 // 调试日志已移除
@@ -280,6 +282,9 @@ const initRenderer = () => {
       worldSize: 40,
       ground: props.scene.getObjectByName('Ground') as THREE.Mesh | undefined,
       grid: props.scene.getObjectByName('Grid'),
+      gridVisible: gridVisible.value,
+      // 灯光由右侧「环境与灯光」面板统一控制，预设不再插一套灯光
+      applyLights: false,
     }).then((instance) => {
       if (isUnmounted.value) instance.dispose()
       else enhancement = instance
@@ -1125,12 +1130,23 @@ watch(
   left: 10px;
   z-index: 3;
   display: flex;
-  gap: 4px;
-  padding: 4px;
-  background-color: rgba(16, 20, 26, 0.72);
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  backdrop-filter: blur(6px);
+  border-radius: var(--radius-sm);
+  background: rgba(16, 20, 26, 0.86);
+  backdrop-filter: blur(8px);
+}
+
+/* 网格开关：默认关闭，需要时再开；只保留一个朴素复选框，不抢视口 */
+.viewport-grid-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .viewport-mode-button {

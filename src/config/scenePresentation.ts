@@ -121,13 +121,27 @@ export const applySceneAtmosphere = (scene: THREE.Scene, worldSize: number): voi
 
 /** 网格线颜色（主/次）——GridHelper 的构造参数顺序是「中心线 / 网格线」 */
 export const createGrid = (worldSize: number): THREE.GridHelper => {
+  // 网格间距随场地放大：40m 每 2m 一条、60m 每 5m 一条。
+  // 原来每 1m 一条在远处会因采样不足产生摩尔纹。
+  const spacing = worldSize >= 60 ? 5 : worldSize >= 30 ? 2 : 1
+  const divisions = Math.max(4, Math.round(worldSize / spacing))
   const grid = new THREE.GridHelper(
     worldSize,
-    worldSize,
+    divisions,
     SCENE_PRESENTATION.gridMajor,
     SCENE_PRESENTATION.gridMinor,
   )
+  grid.name = 'Grid'
   // 与地面齐平时会 z-fighting：抬高 1 毫米
   grid.position.y = 0.001
+  // 网格线更淡、且不写深度：远处交给雾，减少摩尔纹与「工程图」感
+  const materials = Array.isArray(grid.material) ? grid.material : [grid.material]
+  for (const material of materials) {
+    if (material instanceof THREE.LineBasicMaterial) {
+      material.transparent = true
+      material.opacity = 0.35
+      material.depthWrite = false
+    }
+  }
   return grid
 }

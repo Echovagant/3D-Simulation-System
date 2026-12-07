@@ -48,7 +48,7 @@ export const SCENE_ENVIRONMENT_PRESETS: Record<string, SceneEnvironmentPreset> =
       ambientIntensity: 0.16,
       hemiIntensity: 0.55,
     },
-    ground: { color: '#2b333d', roughness: 0.94 },
+    ground: { color: '#3a444e', roughness: 0.94 },
     environmentIntensity: 0.65,
   },
   sunny: {
