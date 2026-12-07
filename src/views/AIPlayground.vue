@@ -58,16 +58,7 @@
               label="物理与感知说明"
             />
             <template #actions>
-              <select
-                :value="viewMode"
-                class="ai-view-mode"
-                aria-label="视角模式"
-                @change="onViewModeChange"
-              >
-                <option value="orbit">轨道视角</option>
-                <option value="first">第一人称</option>
-                <option value="third">第三人称</option>
-              </select>
+
               <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
               <!-- 操作提示默认收起，避免遮挡实时画面；H 键与这个按钮同效 -->
               <button
@@ -83,6 +74,21 @@
         </div>
 
         <div ref="viewportRef" class="ai-viewport">
+          <!-- 视角模式：放在视口左上角，确保用户一眼能看到（面板头空间窄时会被挤掉） -->
+          <div class="ai-view-mode-overlay">
+            <label for="ai-view-mode-select">视角</label>
+            <select
+              id="ai-view-mode-select"
+              :value="viewMode"
+              class="ai-view-mode"
+              aria-label="视角模式"
+              @change="onViewModeChange"
+            >
+              <option value="orbit">轨道视角</option>
+              <option value="first">第一人称</option>
+              <option value="third">第三人称</option>
+            </select>
+          </div>
           <!-- 加载 / 错误统一走共享状态层：失败不再只写控制台 -->
           <ViewportState
             :loading="isLoading"
@@ -701,6 +707,33 @@ onUnmounted(() => {
   flex: 1;
   min-height: 260px;
   overflow: hidden;
+}
+
+/* 视角模式选择：视口左上角常驻，避免被面板头挤掉 */
+.ai-view-mode-overlay {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: rgba(16, 20, 26, 0.86);
+  backdrop-filter: blur(8px);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.ai-view-mode-overlay select {
+  background: var(--bg-panel-raised);
+  color: var(--text-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 3px 6px;
+  font-size: var(--text-xs);
 }
 
 /* 加载态 */

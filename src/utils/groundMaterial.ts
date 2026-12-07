@@ -140,6 +140,7 @@ export const createGroundMaterial = (
         color: 0xffffff,
         roughness: 0.92,
         metalness: 0,
+        side: THREE.DoubleSide,
       }),
       textures: [],
     }
@@ -154,6 +155,8 @@ export const createGroundMaterial = (
         color: 0x3a444e,
         roughness: 0.92,
         metalness: 0,
+        // 单面地面从下往上看会被背面剔除，表现为「地平面消失」；双面可见
+        side: THREE.DoubleSide,
       }),
       textures: [],
     }
@@ -176,6 +179,7 @@ export const createGroundMaterial = (
       color: 0xffffff,
       roughness: 0.92,
       metalness: 0,
+      side: THREE.DoubleSide,
     }),
     textures: [colorMap, roughnessMap, normalMap],
   }

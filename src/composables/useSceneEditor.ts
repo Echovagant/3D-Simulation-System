@@ -1445,6 +1445,8 @@ export function useSceneEditor(containerRef: Ref<HTMLDivElement | null> | null) 
       const box = new THREE.Box3().setFromObject(model)
       const size = box.getSize(new THREE.Vector3())
       const halfExtents = size.multiplyScalar(0.5)
+      // 模型底部贴地：不能沿用基本体的固定出生高度，否则大模型会悬空/穿地
+      model.position.y = halfExtents.y
 
       // 碰撞几何在尺度归一之后烘焙：写进文档的是基准坐标（缩放前），
       // 页面内的碰撞体则按当前 scale 放大。静态/动态都先烘凸包，

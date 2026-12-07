@@ -23,6 +23,10 @@ export interface DynamicSkyOptions {
   sunAzimuth?: number
   /** 场地边长，用于雾距换算 */
   worldSize?: number
+  /** 相机远平面：Sky 的球体必须落在远平面内，否则会被裁剪成看不到天空 */
+  cameraFar?: number
+  /** 是否让天空联动灯光；编辑器由右侧面板控制灯光时传 false */
+  applyLights?: boolean
   /** 曝光基数，默认 1 */
   exposure?: number
 }
@@ -94,13 +98,18 @@ const createStars = (): THREE.Points => {
   return new THREE.Points(geometry, material)
 }
 
+/** Sky 球半径必须落在相机 far 内，否则整片天空会被远平面裁掉 */
+export const computeSkyScale = (cameraFar = 1000): number =>
+  Math.min(9000, Math.max(120, cameraFar * 0.8))
+
 export const createDynamicSky = (
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
   options: DynamicSkyOptions = {},
 ): DynamicSkyHandle => {
   const sky = new Sky()
-  sky.scale.setScalar(450000)
+  // Sky 是包住场景的大球：半径必须小于相机 far，否则整片天空会被远平面裁掉。
+  sky.scale.setScalar(computeSkyScale(options.cameraFar))
   sky.name = 'DynamicSky'
   scene.add(sky)
   // Sky 必须自己画背景；保留渐变背景会把它盖住
@@ -125,23 +134,26 @@ export const createDynamicSky = (
     uniforms.sunPosition.value.copy(sunDirection)
     const day = Math.max(0, sunDirection.y)
 
-    // 灯光联动：太阳/月亮/半球/环境光；主光始终在上方
-    const keyLight = scene.getObjectByName('scene-key-light') as
-      | THREE.DirectionalLight
-      | undefined
-    if (keyLight) {
-      keyLight.position.copy(sunDirection).multiplyScalar(50)
-      keyLight.intensity = 0.25 + day * 2.1
-      keyLight.color.setHSL(0.1, 0.55, 0.55 + day * 0.25)
+    // 灯光联动：太阳/月亮/半球/环境光；主光始终在上方。
+    // 编辑器由右侧「环境与灯光」面板控制灯光时，只做天空，不覆盖面板参数。
+    if (options.applyLights !== false) {
+      const keyLight = scene.getObjectByName('scene-key-light') as
+        | THREE.DirectionalLight
+        | undefined
+      if (keyLight) {
+        keyLight.position.copy(sunDirection).multiplyScalar(50)
+        keyLight.intensity = 0.25 + day * 2.1
+        keyLight.color.setHSL(0.1, 0.55, 0.55 + day * 0.25)
+      }
+      const ambient = scene.getObjectByName('scene-ambient-light') as
+        | THREE.AmbientLight
+        | undefined
+      if (ambient) ambient.intensity = 0.08 + day * 0.2
+      const hemisphere = scene.getObjectByName('scene-hemisphere-light') as
+        | THREE.HemisphereLight
+        | undefined
+      if (hemisphere) hemisphere.intensity = 0.18 + day * 0.65
     }
-    const ambient = scene.getObjectByName('scene-ambient-light') as
-      | THREE.AmbientLight
-      | undefined
-    if (ambient) ambient.intensity = 0.08 + day * 0.2
-    const hemisphere = scene.getObjectByName('scene-hemisphere-light') as
-      | THREE.HemisphereLight
-      | undefined
-    if (hemisphere) hemisphere.intensity = 0.18 + day * 0.65
 
     // 雾：天气决定浓度，时间决定色温
     if (scene.fog instanceof THREE.Fog) {

@@ -92,6 +92,8 @@ export const enhanceViewport = async (
       weather: options.skyWeather ?? skyPreset.weather,
       sunAzimuth: options.skyAzimuth ?? skyPreset.sunAzimuth,
       worldSize,
+      cameraFar: (camera as THREE.PerspectiveCamera).far ?? 1000,
+      applyLights: options.applyLights,
     })
   }
 

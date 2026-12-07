@@ -13,8 +13,8 @@ export const DEFAULT_SCENE_WORLD_SIZE: SceneWorldSize = 40
 /** 物体掉到这条线以下就视为「已离开场地」，召回时按初始变换放回 */
 export const SCENE_FALL_LIMIT_Y = -8
 
-/** 新物体出生高度：留出下落时间，也避免和已有物体叠在一起 */
-export const SCENE_SPAWN_HEIGHT = 3
+/** 新物体出生高度：默认贴地（半高 0.5），静态物体不会悬空 */
+export const SCENE_SPAWN_HEIGHT = 0.5
 
 /** 新物体之间的最小水平间距（米） */
 export const SCENE_SPAWN_MIN_DISTANCE = 1.6

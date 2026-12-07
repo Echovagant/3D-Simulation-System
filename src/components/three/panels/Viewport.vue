@@ -285,6 +285,8 @@ const initRenderer = () => {
       gridVisible: gridVisible.value,
       // 灯光由右侧「环境与灯光」面板统一控制，预设不再插一套灯光
       applyLights: false,
+      // 场景编辑器也显示动态天空；只做天空/雾，不覆盖右侧面板的灯光
+      sky: true,
     }).then((instance) => {
       if (isUnmounted.value) instance.dispose()
       else enhancement = instance
