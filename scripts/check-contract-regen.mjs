@@ -15,7 +15,12 @@
  * 退出码：0 不需要重生成或已同步；1 需要重生成但没做。
  */
 import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { renderContract } from './lib/render-contract.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
@@ -91,6 +96,29 @@ const collectChangedFiles = () => {
   }
 }
 
+/**
+ * 文档内容是否已与代码一致（与 check-api-contract 同一口径：重新渲染后逐字节比对）。
+ *
+ * 有些 schema 变更**本来就不在文档的呈现范围**：嵌套对象里的字段（source.agents）、
+ * 数组元素的字段。这时重新渲染后文档一个字都不会变，不能据此判「忘了重新生成」。
+ */
+const contentIsCurrent = () => {
+  try {
+    const tmp = mkdtempSync(join(tmpdir(), 'api-contract-regen-'))
+    const specPath = join(tmp, 'openapi.json')
+    execFileSync('uv', ['run', 'python', '-m', 'app.cli', 'export-openapi', specPath], {
+      cwd: join(repoRoot, 'backend'),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const spec = JSON.parse(readFileSync(specPath, 'utf8'))
+    const docPath = join(repoRoot, 'docs', 'api-contract.md')
+    return readFileSync(docPath, 'utf8') === renderContract(spec)
+  } catch {
+    return false
+  }
+}
+
 const main = () => {
   const { files, source } = collectChangedFiles()
   const verdict = needsContractRegen(files)
@@ -100,6 +128,13 @@ const main = () => {
     } else {
       console.log(`OK 契约重生成检查：无后端契约相关变更（来源：${source}）`)
     }
+    return
+  }
+  if (contentIsCurrent()) {
+    console.log(
+      `OK 契约重生成检查：后端契约相关变更 ${verdict.backendChanged.length} 个，` +
+        '文档呈现范围未变（嵌套对象 / 数组元素里的字段），内容一致',
+    )
     return
   }
   console.error('FAIL 后端契约相关文件变了，但 docs/api-contract.md 没跟着变')

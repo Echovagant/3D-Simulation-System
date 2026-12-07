@@ -625,6 +625,9 @@ class GymStepSource(ApiModel):
     references: list[int] | None = Field(default=None, max_length=16)
     # 托管调用记录的行号（llm_call_audit.id），按尝试的先后；自带 Key 直连时没有
     call_audit_ids: list[Annotated[int, Field(ge=1)]] | None = Field(default=None, max_length=16)
+    # 团队运行：逐个智能体各自的明细（模型、原话、收窄、用量、调用记录行号）。
+    # 写审计行时按 agentUuid 拆到各自的行上，不再一批动作共用一份来源
+    agents: dict[str, dict[str, Any]] | None = None
 
 
 class GymStepRequest(ApiModel):

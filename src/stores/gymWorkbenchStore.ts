@@ -925,8 +925,9 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
       }
       stepping.value = true
       try {
-        // 一批动作共用一个来源：都是同一家模型在同一轮出的主意（逐个智能体的原话留在面板的留档里）；
-        // 每个智能体各问了一次模型，这一步对应的是它们全部的调用记录
+        // 共享层只写「都是同一家模型在同一轮出的主意」；逐个智能体的原话、收窄、
+        // 用量与调用记录行号按 agentUuid 写进 source.agents，后端拆到各自的审计行上，
+        // 不再只留在面板内存里。每个智能体各问了一次模型，这一步对应它们全部的调用记录
         const lead = proposals[0]?.provenance
         const callAuditIds = [
           ...new Set(proposals.flatMap((item) => item.provenance.callAuditIds ?? [])),
@@ -938,6 +939,12 @@ export const useGymWorkbenchStore = defineStore('gymWorkbench', () => {
           ...(lead?.promptVersion ? { promptVersion: lead.promptVersion } : {}),
           clamped: proposals.some((item) => item.provenance.clamped),
           ...(callAuditIds.length > 0 ? { callAuditIds } : {}),
+          agents: Object.fromEntries(
+            proposals.map((item) => {
+              const { kind: _kind, ...detail } = item.provenance
+              return [item.uuid, detail]
+            }),
+          ),
         }
         const result = await stepGymSessionBatch(
           llmStore.ownerToken,

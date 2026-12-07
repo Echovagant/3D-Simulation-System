@@ -1185,14 +1185,24 @@ describe('gymWorkbenchStore', () => {
       expect(batchCall).toBeDefined()
       const body = JSON.parse(String(batchCall?.[1]?.body)) as {
         actions: Array<{ agentUuid: string; forceX: number; forceZ: number }>
-        source: { kind: string; clamped: boolean }
+        source: {
+          kind: string
+          clamped: boolean
+          agents: Record<string, { raw?: string; callAuditIds?: number[]; kind?: string }>
+        }
       }
       expect(body.actions).toEqual([
         { agentUuid: 'agent-1', forceX: 5, forceZ: 0 },
         { agentUuid: 'agent-2', forceX: -4, forceZ: 0 },
       ])
-      // 一批动作共用一个来源：两个智能体各自的调用记录行号都收在里面，不重复
+      // 共享层：两个智能体各自的调用记录行号都收在里面，不重复
       expect(body.source).toMatchObject({ kind: 'llm', clamped: false, callAuditIds: [12, 13] })
+      // 逐智能体明细也一起带上：后端按 agentUuid 拆到各自的审计行，不再只留在面板内存
+      expect(body.source.agents['agent-1'].raw).toBe('{"forceX": 5, "forceZ": 0}')
+      expect(body.source.agents['agent-1'].callAuditIds).toEqual([12])
+      expect(body.source.agents['agent-2'].raw).toBe('{"forceX": -4, "forceZ": 0}')
+      expect(body.source.agents['agent-2'].callAuditIds).toEqual([13])
+      expect(body.source.agents['agent-1'].kind).toBeUndefined()
     })
 
     it('协同里任一提议失败：整队不动，错误指明是哪个智能体', async () => {

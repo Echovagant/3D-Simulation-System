@@ -273,6 +273,62 @@ def test_reset_clears_done_flags(gym: TestClient):
     assert reset["forceLimits"] == {"a": 30.0, "b": 30.0}
 
 
+def test_team_step_records_per_agent_provenance(gym: TestClient):
+    """团队运行：source.agents 拆到各自的审计行，原话、收窄、用量、调用记录各归各。"""
+    body = _create(gym)
+    session_id = body["sessionId"]
+    response = gym.post(
+        f"/api/gym/sessions/{session_id}/step",
+        json={
+            "actions": [
+                {"agentUuid": "a", "forceX": 3.0, "forceZ": 0.0},
+                {"agentUuid": "b", "forceX": -2.0, "forceZ": 0.0},
+            ],
+            "source": {
+                "kind": "llm",
+                "model": "stub-model",
+                "providerId": "minimax",
+                "promptVersion": "force-decision@abc",
+                # 共享层合并来的行号不再写进每一行：每行只带自己那次的
+                "callAuditIds": [11, 22],
+                "agents": {
+                    "a": {
+                        "model": "stub-model",
+                        "raw": '{"forceX": 3, "forceZ": 0}',
+                        "promptTokens": 11,
+                        "callAuditIds": [11],
+                    },
+                    "b": {
+                        "model": "stub-model",
+                        "raw": '{"forceX": -2, "forceZ": 0}',
+                        "promptTokens": 22,
+                        "clamped": True,
+                        "callAuditIds": [22],
+                    },
+                },
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    logs = gym.get(f"/api/gym/sessions/{session_id}/logs").json()["items"]
+    assert len(logs) == 2
+    by_agent = {row["agentUuid"]: row["sourceMeta"] for row in logs}
+    assert by_agent["a"]["raw"] == '{"forceX": 3, "forceZ": 0}'
+    assert by_agent["a"]["promptTokens"] == 11
+    assert by_agent["a"]["callAuditIds"] == [11]
+    assert by_agent["b"]["raw"] == '{"forceX": -2, "forceZ": 0}'
+    assert by_agent["b"]["promptTokens"] == 22
+    assert by_agent["b"]["clamped"] is True
+    assert by_agent["b"]["callAuditIds"] == [22]
+    for meta in by_agent.values():
+        # 不再「一批动作共用一份」：agents 本身与合并来的行号都不写进单行
+        assert "agents" not in meta
+        assert meta["model"] == "stub-model"
+        assert meta["providerId"] == "minimax"
+        assert meta["promptVersion"] == "force-decision@abc"
+
+
 def test_audit_rows_carry_agent_uuid(gym: TestClient):
     session_id = _create(gym)["sessionId"]
     gym.post(

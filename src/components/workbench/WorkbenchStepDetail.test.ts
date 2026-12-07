@@ -142,6 +142,36 @@ describe('WorkbenchStepDetail', () => {
     wrapper.unmount()
   })
 
+  it('团队步：每个智能体各自的原话与模型，不再一批动作共用一份来源', () => {
+    const a = mountDetail({
+      source: 'llm',
+      agentUuid: 'agent-a',
+      sourceMeta: {
+        model: 'stub-model',
+        providerId: 'minimax',
+        raw: '{"forceX": 3, "forceZ": 0}',
+        promptTokens: 11,
+      },
+    })
+    expect(textOf(a)).toContain('{"forceX": 3, "forceZ": 0}')
+    expect(textOf(a)).toContain('输入 11')
+    a.unmount()
+
+    const b = mountDetail({
+      source: 'llm',
+      agentUuid: 'agent-b',
+      sourceMeta: {
+        model: 'other-model',
+        raw: '{"forceX": -2, "forceZ": 0}',
+        promptTokens: 22,
+      },
+    })
+    expect(textOf(b)).toContain('{"forceX": -2, "forceZ": 0}')
+    expect(textOf(b)).toContain('other-model')
+    expect(textOf(b)).toContain('输入 22')
+    b.unmount()
+  })
+
   it('规则顶上的一步：抬头写「规则顶上」和原因，不写 LLM；旧值写明沿的是哪个模型出的力', () => {
     /** 抬头里的两段：叫法、跟在后面的那一句说明 */
     const headParts = (wrapper: ReturnType<typeof mount>) =>

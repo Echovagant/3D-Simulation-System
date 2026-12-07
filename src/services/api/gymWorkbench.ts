@@ -107,6 +107,11 @@ export interface GymStepSource {
    * 走托管通道时由 /api/llm/complete 回传，原样带上；自带 Key 直连时没有。
    */
   callAuditIds?: number[]
+  /**
+   * 团队运行：逐个智能体各自的明细（模型、原话、收窄、用量、调用记录行号）。
+   * 后端写审计行时按 agentUuid 拆到各自的行上，不再一批动作共用一份来源。
+   */
+  agents?: Record<string, Omit<GymStepSource, 'kind' | 'agents'>>
 }
 
 /** 多智能体会话里的一个受控物体：uuid + 它自己的目标点 */

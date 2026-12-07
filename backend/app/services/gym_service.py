@@ -253,6 +253,32 @@ def _normalize_source(source: Mapping[str, Any] | None) -> tuple[str, dict[str, 
     return normalized, (meta or None)
 
 
+def _source_meta_for_agent(
+    source_meta: Mapping[str, Any] | None, agent_uuid: str
+) -> dict[str, Any] | None:
+    """团队运行时，把逐个智能体的明细拆到各自的审计行上。
+
+    请求里 ``source.agents`` 是 {agentUuid: 该智能体自己的明细}（模型、原话、收窄、
+    用量、调用记录行号）。写每一行时：共享的字段（策略、任务号……）保留，
+    该智能体的明细覆盖同名字段；``agents`` 本身与合并来的 ``callAuditIds`` 不再写进
+    每一行——否则每行看着还是「一批动作共用一份来源」。
+    """
+    if source_meta is None:
+        return None
+    agents = source_meta.get("agents")
+    if not isinstance(agents, Mapping):
+        return dict(source_meta)
+    base = {
+        key: value for key, value in source_meta.items() if key not in ("agents", "callAuditIds")
+    }
+    detail = agents.get(agent_uuid)
+    if isinstance(detail, Mapping):
+        base.update(
+            {key: value for key, value in detail.items() if key != "kind" and value is not None}
+        )
+    return base
+
+
 def _validate_scene(scene: Mapping[str, Any]) -> None:
     objects = scene.get("objects")
     if not isinstance(objects, list) or not objects:
@@ -447,8 +473,9 @@ async def step(
 ) -> dict[str, Any]:
     """施加一次或一批水平冲量（力 × dt），再统一推进一个物理步。
 
-    ``source`` 是这一步的动作来源（见 ``GymStepSource``），写在每个审计行上；
-    一次请求里的多个动作共用同一个来源。
+    ``source`` 是这一步的动作来源（见 ``GymStepSource``），写在每个审计行上。
+    团队运行可以带 ``source.agents``：逐个智能体各自的明细（模型、原话、收窄、
+    用量、调用记录行号）按 agentUuid 拆到各自的行上，不再一批动作共用一份。
     """
     async with _lock:
         started = time.perf_counter()
@@ -498,7 +525,7 @@ async def step(
                     error_code="gym_force_out_of_range",
                     latency_ms=int((time.perf_counter() - started) * 1000),
                     source=source_kind,
-                    source_meta=source_meta,
+                    source_meta=_source_meta_for_agent(source_meta, state.uuid),
                     # 物理没动：被拒那一刻的场地就是这一步的「结果」
                     snapshot=trace_snapshot(session),
                 )
@@ -529,7 +556,7 @@ async def step(
                 applied=True,
                 latency_ms=int((time.perf_counter() - started) * 1000),
                 source=source_kind,
-                source_meta=source_meta,
+                source_meta=_source_meta_for_agent(source_meta, state.uuid),
             )
             logs.append((log, state, _agent_distance(session, state)))
 
