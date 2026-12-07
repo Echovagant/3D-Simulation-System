@@ -13,6 +13,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
 import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 
 export interface PostprocessingOptions {
   /** SMAA 抗锯齿；默认 true */
@@ -60,6 +61,10 @@ export const createPostprocessing = (
       smaaPass = new SMAAPass()
       composer.addPass(smaaPass)
     }
+
+    // ⚠️ 后处理链必须带 OutputPass：否则 renderer 的 sRGB 与 ACES 色调映射
+    // 不会作用到最终输出，画面会明显变暗/发黑（就是你截图里那种「几乎全黑」）。
+    composer.addPass(new OutputPass())
 
     return {
       render: () => composer.render(),

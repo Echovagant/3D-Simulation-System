@@ -15,6 +15,7 @@ vi.mock('three/examples/jsm/postprocessing/EffectComposer.js', () => ({
   },
 }))
 vi.mock('three/examples/jsm/postprocessing/RenderPass.js', () => ({ RenderPass: class {} }))
+vi.mock('three/examples/jsm/postprocessing/OutputPass.js', () => ({ OutputPass: class {} }))
 
 const smaaEnabled = vi.fn()
 vi.mock('three/examples/jsm/postprocessing/SMAAPass.js', () => ({
@@ -40,6 +41,7 @@ describe('视口后处理', () => {
     const passTypes = composerAddPass.mock.calls.map((call) => call[0].constructor.name)
     expect(passTypes).toContain('RenderPass')
     expect(passTypes).toContain('SMAAPass')
+    expect(passTypes).toContain('OutputPass')
     expect(passTypes).not.toContain('SSAOPass')
     handle.dispose()
     expect(composerDispose).toHaveBeenCalled()
