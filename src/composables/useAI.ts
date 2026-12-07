@@ -12,6 +12,7 @@ import { useAiStore, type AiAgent, type AiEnvironmentSettings } from '@/stores/a
 import { useLlmStore } from '@/stores/llmStore'
 import { useThree } from './useThree'
 import { usePhysics } from './usePhysics'
+import { createGroundMaterial } from '@/utils/groundMaterial'
 import { createFixedStepAccumulator } from '@/utils/fixedStepAccumulator'
 import { formatLogParameters } from '@/utils/agentLogExport'
 import { arenaAgentUuid, buildArenaHandoff, type AiLabHandoff } from '@/utils/aiLabHandoff'
@@ -792,11 +793,18 @@ export function useAI() {
    *
    * 必须等场景建好之后再调用——刚体的初始位置来自网格的实际位置。
    */
+  /** 地面 PBR 纹理（重建时释放上一套） */
+  let groundTextures: THREE.Texture[] = []
+
   const initPhysics = async (): Promise<void> => {
     const currentScene = three.scene.value
     if (!currentScene) return
 
     await physics.ready()
+    // 地面与编辑器/仿真同一套程序化 PBR 材质；重建时先释放上一套纹理
+    const groundSet = createGroundMaterial(ARENA_GROUND_HALF * 2)
+    groundTextures.forEach((texture) => texture.dispose())
+    groundTextures = groundSet.textures
     await physics.initPhysics(currentScene, {
       ground: {
         name: 'ai-arena-ground',
@@ -807,6 +815,7 @@ export function useAI() {
         opacity: 1,
         friction: GROUND_FRICTION,
         restitution: GROUND_RESTITUTION,
+        material: groundSet.material,
       },
     })
     // 主光阴影已开：地面要真的接住阴影（usePhysics 创建时统一 receiveShadow）
@@ -1418,6 +1427,8 @@ export function useAI() {
     agentRuntimes.clear()
     arenaObstacles.length = 0
     arenaWalls.length = 0
+    groundTextures.forEach((texture) => texture.dispose())
+    groundTextures = []
     obstacleColliderHandles.clear()
     llmDecisions.clear()
     llmInFlight.clear()

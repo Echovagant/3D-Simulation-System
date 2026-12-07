@@ -48,6 +48,7 @@ import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
 import { SCENE_PRESENTATION, MATERIAL_PRESETS, applySceneAtmosphere } from '@/config/scenePresentation'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import { createGroundMaterial } from '@/utils/groundMaterial'
 import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import type { GymObservation } from '@/services/api/gymWorkbench'
 import type { TrailPoint } from '@/services/gym/stepTrace'
@@ -95,6 +96,8 @@ let threeScene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let controls: OrbitControls | null = null
 let enhancement: ViewportEnhancement | null = null
+/** 地面 PBR 纹理（卸载时释放） */
+let groundTextures: THREE.Texture[] = []
 let objectGroup: THREE.Group | null = null
 let targetGroup: THREE.Group | null = null
 let trailLine: THREE.Line | null = null
@@ -389,10 +392,10 @@ const init = async (): Promise<void> => {
   threeScene.add(gridHelper)
   // 可见地面：只有 GridHelper 时物体像悬浮在空里，补一块与编辑器同口径的地面，
   // 目标环与轨迹线才有明确的空间参照（地面略低于网格，避免 z-fighting）
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 24),
-    new THREE.MeshStandardMaterial({ color: 0x2b333d, roughness: 0.94, metalness: 0 }),
-  )
+  const groundSet = createGroundMaterial(24)
+  groundTextures.forEach((texture) => texture.dispose())
+  groundTextures = groundSet.textures
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), groundSet.material)
   ground.rotation.x = -Math.PI / 2
   ground.position.y = -0.02
   threeScene.add(ground)
@@ -407,6 +410,7 @@ const init = async (): Promise<void> => {
     worldSize: 24,
     ground,
     grid: gridHelper,
+    sky: true,
   })
   rebuildModel()
   rebuildTrail()
@@ -453,6 +457,8 @@ onBeforeUnmount(() => {
   disposeTrail()
   enhancement?.dispose()
   enhancement = null
+  groundTextures.forEach((texture) => texture.dispose())
+  groundTextures = []
   renderer?.dispose()
   // 归还 WebGL 上下文：只 dispose 不 forceContextLoss 时，反复进出 AI 实验室
   // 会把上下文预算耗光，后面进入编辑器/实验室就可能拿不到新的 context

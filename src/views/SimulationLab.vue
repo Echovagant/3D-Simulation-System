@@ -518,6 +518,7 @@ import { simulationConfig } from '@/config/simulation'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import { createGroundMaterial, type GroundMaterialSet } from '@/utils/groundMaterial'
 import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import { loadGlbModel } from '@/utils/glbLoader'
 
@@ -869,13 +870,24 @@ const applyLabEnvironment = (raw: SceneEnvironment | null | undefined) => {
 }
 
 /** 物理地面与编辑器同尺寸：地面边长 = worldSize */
-const labGroundOptions = () => ({
-  ground: {
-    halfExtents: { x: worldSize.value / 2, y: 0.5, z: worldSize.value / 2 },
-    color: 0x2c3e50,
-    opacity: 0.8,
-  },
-})
+let labGroundMaterialSet: GroundMaterialSet = createGroundMaterial(worldSize.value)
+let labGroundMaterialSize = worldSize.value
+const labGroundOptions = () => {
+  if (labGroundMaterialSize !== worldSize.value) {
+    labGroundMaterialSet.textures.forEach((texture) => texture.dispose())
+    labGroundMaterialSet.material.dispose()
+    labGroundMaterialSet = createGroundMaterial(worldSize.value)
+    labGroundMaterialSize = worldSize.value
+  }
+  return {
+    ground: {
+      halfExtents: { x: worldSize.value / 2, y: 0.5, z: worldSize.value / 2 },
+      color: 0x2c3e50,
+      opacity: 0.8,
+      material: labGroundMaterialSet.material,
+    },
+  }
+}
 
 /** 重建网格：场地切换时网格必须与地面同尺寸 */
 const rebuildLabGrid = (size = worldSize.value) => {
@@ -2275,6 +2287,7 @@ const runInitSteps = async () => {
         worldSize: worldSize.value,
         ground: (scene.getObjectByName('Ground') as THREE.Mesh | undefined) ?? null,
         grid: gridHelper,
+        sky: true,
       })
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).replace(/[。.]$/, '')
@@ -2392,6 +2405,10 @@ onUnmounted(() => {
   // 释放环境反射与后处理资源
   enhancement?.dispose()
   enhancement = null
+
+  // 释放地面 PBR 纹理
+  labGroundMaterialSet.textures.forEach((texture) => texture.dispose())
+  labGroundMaterialSet.material.dispose()
 
   // 清理渲染器：dispose() 不会归还 WebGL 上下文，必须显式 forceContextLoss，
   // 否则实验室 → 编辑器来回切会不断累积上下文。

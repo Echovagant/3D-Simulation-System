@@ -74,12 +74,81 @@ export interface GroundMaterialSet {
   textures: THREE.Texture[]
 }
 
+/** 可替换的 PBR 贴图槽位：后续接 Poly Haven 的 CC0 地面纹理时用 */
+export interface GroundTextureSource {
+  map?: THREE.Texture
+  normalMap?: THREE.Texture
+  roughnessMap?: THREE.Texture
+}
+
+/** 由高度场生成法线图：比 bumpMap 更能表现颗粒/凹凸的光照反应 */
+const createNormalCanvas = (
+  size: number,
+  strength: number,
+): [HTMLCanvasElement, CanvasRenderingContext2D] | null => {
+  const surface = makeCanvas(size)
+  if (!surface) return null
+  const [canvas, ctx] = surface
+  const height = new Float32Array(size * size)
+  for (let i = 0; i < height.length; i++) height[i] = Math.random() * 0.35
+  for (let blotch = 0; blotch < 18; blotch++) {
+    const radius = size * (0.05 + Math.random() * 0.2)
+    const centerX = Math.random() * size
+    const centerY = Math.random() * size
+    const amplitude = 0.3 + Math.random() * 0.7
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const distance = Math.hypot(x - centerX, y - centerY)
+        if (distance < radius) {
+          height[y * size + x] += amplitude * (1 - distance / radius)
+        }
+      }
+    }
+  }
+  const image = ctx.createImageData(size, size)
+  const at = (x: number, y: number): number =>
+    height[((y + size) % size) * size + ((x + size) % size)]
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * strength
+      const dy = (at(x, y + 1) - at(x, y - 1)) * strength
+      const length = Math.hypot(dx, dy, 1)
+      const index = (y * size + x) * 4
+      image.data[index] = clampByte(((-dx / length) * 0.5 + 0.5) * 255)
+      image.data[index + 1] = clampByte(((-dy / length) * 0.5 + 0.5) * 255)
+      image.data[index + 2] = clampByte(((1 / length) * 0.5 + 0.5) * 255)
+      image.data[index + 3] = 255
+    }
+  }
+  ctx.putImageData(image, 0, 0)
+  return [canvas, ctx]
+}
+
 /** 创建一块有真实质感的地面材质；jsdom 无 2D 上下文时回退纯色 */
-export const createGroundMaterial = (worldSize: number): GroundMaterialSet => {
+export const createGroundMaterial = (
+  worldSize: number,
+  source?: GroundTextureSource,
+): GroundMaterialSet => {
+  // 外部 PBR 贴图（如 Poly Haven）优先；调用方负责纹理的 colorSpace / repeat
+  if (source?.map) {
+    return {
+      material: new THREE.MeshStandardMaterial({
+        map: source.map,
+        normalMap: source.normalMap,
+        roughnessMap: source.roughnessMap,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        color: 0xffffff,
+        roughness: 0.92,
+        metalness: 0,
+      }),
+      textures: [],
+    }
+  }
+
   const colorSurface = createNoiseCanvas(512, 70, 22, 26)
   const roughSurface = createNoiseCanvas(256, 196, 32, 12)
-  const bumpSurface = createNoiseCanvas(256, 128, 44, 18)
-  if (!colorSurface || !roughSurface || !bumpSurface) {
+  const normalSurface = createNormalCanvas(256, 2.2)
+  if (!colorSurface || !roughSurface || !normalSurface) {
     return {
       material: new THREE.MeshStandardMaterial({
         color: 0x3a444e,
@@ -93,8 +162,8 @@ export const createGroundMaterial = (worldSize: number): GroundMaterialSet => {
   const repeat = Math.max(1, worldSize / 4)
   const colorMap = toTexture(colorSurface[0], true)
   const roughnessMap = toTexture(roughSurface[0], false)
-  const bumpMap = toTexture(bumpSurface[0], false)
-  for (const texture of [colorMap, roughnessMap, bumpMap]) {
+  const normalMap = toTexture(normalSurface[0], false)
+  for (const texture of [colorMap, roughnessMap, normalMap]) {
     texture.repeat.set(repeat, repeat)
   }
 
@@ -102,13 +171,13 @@ export const createGroundMaterial = (worldSize: number): GroundMaterialSet => {
     material: new THREE.MeshStandardMaterial({
       map: colorMap,
       roughnessMap,
-      bumpMap,
-      bumpScale: 0.018,
+      normalMap,
+      normalScale: new THREE.Vector2(0.65, 0.65),
       color: 0xffffff,
       roughness: 0.92,
       metalness: 0,
     }),
-    textures: [colorMap, roughnessMap, bumpMap],
+    textures: [colorMap, roughnessMap, normalMap],
   }
 }
 

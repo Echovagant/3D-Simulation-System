@@ -252,6 +252,7 @@ const hybridCamera = useHybridCamera({
   camera: three.camera,
   controls: controls.controls,
   domElement: viewportRef,
+  scene: three.scene,
   getTargetPosition: () => {
     const sceneRef = three.scene.value
     if (!sceneRef) return null
@@ -430,6 +431,7 @@ const initializeScene = async () => {
         worldSize: 60,
         ground: three.scene.value?.getObjectByName('ai-arena-ground') as THREE.Mesh | undefined,
         grid: three.scene.value?.getObjectByName('ai-arena-grid'),
+        sky: true,
       },
     )
     controls.initControls()

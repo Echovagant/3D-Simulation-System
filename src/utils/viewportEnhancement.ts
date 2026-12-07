@@ -13,6 +13,12 @@ import {
 import { applyEnvironmentMap, type EnvironmentMapOptions } from './environmentMap'
 import { applySceneEnvironmentPreset } from './sceneEnvironmentPresetApply'
 import {
+  createDynamicSky,
+  SKY_PRESET_MAP,
+  type DynamicSkyHandle,
+  type SkyWeather,
+} from './dynamicSky'
+import {
   createPostprocessing,
   type PostprocessingOptions,
 } from './viewportPostprocessing'
@@ -31,6 +37,11 @@ export interface ViewportEnhancementOptions {
   gridVisible?: boolean
   /** 是否用预设覆盖灯光；编辑器由右侧面板控制灯光时传 false */
   applyLights?: boolean
+  /** 是否启用动态天空（默认 false；仿真/AI/评测台显式开启） */
+  sky?: boolean
+  skyTime?: number
+  skyWeather?: SkyWeather
+  skyAzimuth?: number
 }
 
 export interface ViewportEnhancement {
@@ -42,6 +53,10 @@ export interface ViewportEnhancement {
   setPreset: (presetId: string) => void
   /** 网格开关 */
   setGridVisible: (visible: boolean) => void
+  /** 动态天空的时间/天气/太阳方位 */
+  setSkyTime: (hour: number) => void
+  setSkyWeather: (weather: SkyWeather) => void
+  setSkyAzimuth: (degrees: number) => void
   dispose: () => void
 }
 
@@ -55,6 +70,7 @@ export const enhanceViewport = async (
   const worldSize = options.worldSize ?? 40
   let currentPreset = options.preset ?? 'neutral'
   let gridVisible = options.gridVisible ?? false
+  let sky: DynamicSkyHandle | null = null
 
   const applyPreset = (): void => {
     applySceneEnvironmentPreset(scene, currentPreset, {
@@ -64,8 +80,20 @@ export const enhanceViewport = async (
       gridVisible,
       applyLights: options.applyLights,
     })
+    // 动态天空启用时背景由 Sky 画，不能被渐变背景盖住
+    if (sky) scene.background = null
   }
   applyPreset()
+
+  if (options.sky) {
+    const skyPreset = SKY_PRESET_MAP[currentPreset] ?? SKY_PRESET_MAP.neutral
+    sky = createDynamicSky(scene, renderer, {
+      time: options.skyTime ?? skyPreset.time,
+      weather: options.skyWeather ?? skyPreset.weather,
+      sunAzimuth: options.skyAzimuth ?? skyPreset.sunAzimuth,
+      worldSize,
+    })
+  }
 
   const cleanupEnvironment = await applyEnvironmentMap(scene, renderer, {
     enabled: preset.environment,
@@ -87,12 +115,21 @@ export const enhanceViewport = async (
     setPreset: (presetId) => {
       currentPreset = presetId
       applyPreset()
+      const skyPreset = SKY_PRESET_MAP[presetId] ?? SKY_PRESET_MAP.neutral
+      sky?.setTime(skyPreset.time)
+      sky?.setWeather(skyPreset.weather)
+      sky?.setSunAzimuth(skyPreset.sunAzimuth)
     },
     setGridVisible: (visible) => {
       gridVisible = visible
       applyPreset()
     },
+    setSkyTime: (hour) => sky?.setTime(hour),
+    setSkyWeather: (weather) => sky?.setWeather(weather),
+    setSkyAzimuth: (degrees) => sky?.setSunAzimuth(degrees),
     dispose: () => {
+      sky?.dispose()
+      sky = null
       cleanupEnvironment()
       post.dispose()
     },

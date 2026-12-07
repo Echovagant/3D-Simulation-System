@@ -18,6 +18,8 @@ export interface HybridCameraOptions {
   camera: Ref<THREE.PerspectiveCamera | null>
   controls: Ref<OrbitControls | null>
   domElement: Ref<HTMLElement | null>
+  /** 用于相机碰撞检测的场景；不传则不做避障 */
+  scene?: Ref<THREE.Scene | null>
   /** 当前要跟随的智能体位置；没有可跟随对象时返回 null */
   getTargetPosition: () => THREE.Vector3 | null
 }
@@ -38,6 +40,7 @@ export const useHybridCamera = (options: HybridCameraOptions): HybridCamera => {
   let lastY = 0
   let savedOrbit: { position: THREE.Vector3; target: THREE.Vector3 } | null = null
   const smoothedTarget = new THREE.Vector3()
+  const raycaster = new THREE.Raycaster()
 
   const onPointerDown = (event: PointerEvent): void => {
     if (mode.value === 'orbit' || event.button !== 0) return
@@ -128,6 +131,24 @@ export const useHybridCamera = (options: HybridCameraOptions): HybridCamera => {
       .clone()
       .add(new THREE.Vector3(0, height, 0))
       .add(direction.multiplyScalar(distance))
+
+    // 相机碰撞：从跟随点向相机位置发一条射线，命中地面/墙体时把相机拉近，
+    // 避免第三人称穿墙穿地。智能体自身排除，避免始终贴着角色。
+    const scene = options.scene?.value
+    if (scene) {
+      const rayDirection = desired.clone().sub(smoothedTarget)
+      const rayLength = rayDirection.length()
+      raycaster.set(smoothedTarget, rayDirection.normalize())
+      raycaster.far = rayLength
+      const hit = raycaster
+        .intersectObjects(scene.children, true)
+        .find((item) => !item.object.name.startsWith('ai-agent-'))
+      if (hit) {
+        const safeDistance = Math.max(0.35, hit.distance - 0.25)
+        desired.copy(smoothedTarget).addScaledVector(rayDirection, safeDistance)
+      }
+    }
+
     camera.position.lerp(desired, blend)
     camera.lookAt(smoothedTarget.x, smoothedTarget.y + 0.7, smoothedTarget.z)
   }

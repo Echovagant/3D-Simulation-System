@@ -59,6 +59,8 @@ interface GroundOptions {
   friction?: number
   /** 恢复系数（弹性） */
   restitution?: number
+  /** 外部地面材质（如 createGroundMaterial 的 PBR 材质）；不传则用纯色默认 */
+  material?: THREE.Material
 }
 
 /** `initPhysics` 的可选参数 */
@@ -279,11 +281,13 @@ export function usePhysics(): PhysicsInstance {
 
     // 创建地面网格
     const groundGeometry = new THREE.BoxGeometry(half.x * 2, half.y * 2, half.z * 2)
-    const groundMaterial = new THREE.MeshStandardMaterial({
-      color: groundConfig?.color ?? 0x2c3e50,
-      transparent: opacity < 1,
-      opacity,
-    })
+    const groundMaterial =
+      groundConfig?.material ??
+      new THREE.MeshStandardMaterial({
+        color: groundConfig?.color ?? 0x2c3e50,
+        transparent: opacity < 1,
+        opacity,
+      })
     const ground = new THREE.Mesh(groundGeometry, groundMaterial)
     ground.name = groundConfig?.name ?? 'Ground'
     // 顶面贴在 y = 0：场景里其他东西都以 y = 0 为地面
