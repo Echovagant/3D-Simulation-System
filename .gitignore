@@ -16,6 +16,8 @@ coverage
 
 /cypress/videos/
 /cypress/screenshots/
+# 本地预览与调试用截图：属于临时产物，不进版本库
+.screenshots/
 
 # Editor directories and files
 .vscode/*
