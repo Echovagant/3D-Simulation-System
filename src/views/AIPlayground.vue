@@ -58,6 +58,7 @@
               label="物理与感知说明"
             />
             <template #actions>
+              <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
               <!-- 操作提示默认收起，避免遮挡实时画面；H 键与这个按钮同效 -->
               <button
                 type="button"
@@ -184,8 +185,9 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
+import { ref, computed, reactive, onMounted, onUnmounted, watch } from 'vue'
 import ViewportState from '@/components/common/ViewportState.vue'
+import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import { applyCinematicRenderer, applySceneAtmosphere } from '@/config/scenePresentation'
 import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
@@ -216,6 +218,9 @@ const isLoading = ref(true)
 const initError = ref('')
 /** 提示层显隐：H 键或面板头按钮切换；默认收起，避免遮挡实时画面 */
 const hintVisible = ref(false)
+/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
+const environmentPreset = ref('neutral')
+const gridVisible = ref(false)
 
 // 组合式函数实例（useThree 是模块级单例，这几个实例共享同一套 three 上下文）
 const three = useThree()
@@ -382,7 +387,13 @@ const initializeScene = async () => {
       three.renderer.value!,
       three.scene.value!,
       three.camera.value!,
-      { quality: 'medium' },
+      {
+        quality: 'medium',
+        preset: 'neutral',
+        worldSize: 60,
+        ground: three.scene.value?.getObjectByName('ai-arena-ground') as THREE.Mesh | undefined,
+        grid: three.scene.value?.getObjectByName('ai-arena-grid'),
+      },
     )
     controls.initControls()
     controls.setTarget(
@@ -434,6 +445,10 @@ const retryInitialize = (): void => {
   initError.value = ''
   void initializeScene()
 }
+
+// 环境预设与网格开关：变化时只改环境，不重建场景
+watch(environmentPreset, (value) => enhancement?.setPreset(value))
+watch(gridVisible, (value) => enhancement?.setGridVisible(value))
 
 const startAnimationLoop = () => {
   const animate = () => {

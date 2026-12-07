@@ -21,6 +21,7 @@ const {
 
 vi.mock('./environmentMap', () => ({ applyEnvironmentMap }))
 vi.mock('./viewportPostprocessing', () => ({ createPostprocessing }))
+vi.mock('./sceneEnvironmentPresetApply', () => ({ applySceneEnvironmentPreset: vi.fn() }))
 
 describe('视口增强统一入口', () => {
   beforeEach(() => {

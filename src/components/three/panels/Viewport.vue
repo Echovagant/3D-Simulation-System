@@ -21,6 +21,7 @@
       >
         {{ tool.label }}
       </button>
+      <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
     </div>
   </div>
 </template>
@@ -28,6 +29,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, nextTick, type Ref } from 'vue'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import * as THREE from 'three'
 import type { Scene, Camera, WebGLRenderer, Object3D } from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls'
@@ -196,6 +198,9 @@ let resizeDebounce: number | null = null
 const isUnmounted = ref(false)
 /** 环境反射 + SMAA + 质量档位的统一入口 */
 let enhancement: ViewportEnhancement | null = null
+/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
+const environmentPreset = ref('neutral')
+const gridVisible = ref(false)
 
 // 调试日志已移除
 
@@ -269,12 +274,16 @@ const initRenderer = () => {
 
   // 环境反射 + SMAA：renderer 就绪后创建；卸载时由 onUnmounted 释放
   if (!enhancement && props.scene && props.camera && props.renderer) {
-    void enhanceViewport(props.renderer, props.scene, props.camera, { quality: 'medium' }).then(
-      (instance) => {
-        if (isUnmounted.value) instance.dispose()
-        else enhancement = instance
-      },
-    )
+    void enhanceViewport(props.renderer, props.scene, props.camera, {
+      quality: 'medium',
+      preset: 'neutral',
+      worldSize: 40,
+      ground: props.scene.getObjectByName('Ground') as THREE.Mesh | undefined,
+      grid: props.scene.getObjectByName('Grid'),
+    }).then((instance) => {
+      if (isUnmounted.value) instance.dispose()
+      else enhancement = instance
+    })
   }
 }
 
@@ -1037,8 +1046,7 @@ onUnmounted(() => {
 // 监听props变化（场景/相机/渲染器更新时重新初始化）
 watch(
   () => [props.scene, props.camera, props.renderer],
-  (newValues) => {
-    // 只有当所有三个值都存在时，才重新初始化渲染器
+  (newValues) => {    // 只有当所有三个值都存在时，才重新初始化渲染器
     if (newValues[0] && newValues[1] && newValues[2]) {
       // 确保canvas已添加到DOM中
       const renderer = newValues[2]

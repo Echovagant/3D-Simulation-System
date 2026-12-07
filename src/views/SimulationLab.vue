@@ -160,6 +160,7 @@
             <button class="toolbar-btn" @click="saveExperiment" title="保存实验配置">
               <i class="fas fa-save"></i>
             </button>
+            <EnvironmentPresetSelector v-model="environmentPreset" v-model:gridVisible="gridVisible" />
           </div>
         </div>
 
@@ -517,6 +518,7 @@ import { simulationConfig } from '@/config/simulation'
 import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { labFraming } from '@/config/sceneFraming'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import { loadGlbModel } from '@/utils/glbLoader'
 
 import { SCENE_WORLD_SIZES, normalizeWorldSize, type SceneWorldSize } from '@/config/sceneEditor'
@@ -689,6 +691,9 @@ const recordedData = ref<
 >([])
 const lastSampleTime = ref(0)
 const selectedPreset = ref('')
+/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
+const environmentPreset = ref('neutral')
+const gridVisible = ref(false)
 
 // 物理世界
 const {
@@ -1323,6 +1328,9 @@ const syncSelectedPhysics = () => {
 }
 
 watch(selectedObject, syncSelectedPhysics, { immediate: true })
+// 环境预设与网格开关：变化时只改环境，不重建场景
+watch(environmentPreset, (value) => enhancement?.setPreset(value))
+watch(gridVisible, (value) => enhancement?.setGridVisible(value))
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value))
 
@@ -2259,7 +2267,13 @@ const runInitSteps = async () => {
     try {
       initThree()
       // 统一接入环境反射（PMREM/RoomEnvironment）与 SMAA；质量档位默认 medium
-      enhancement = await enhanceViewport(renderer, scene, camera, { quality: 'medium' })
+      enhancement = await enhanceViewport(renderer, scene, camera, {
+        quality: 'medium',
+        preset: 'neutral',
+        worldSize: worldSize.value,
+        ground: (scene.getObjectByName('Ground') as THREE.Mesh | undefined) ?? null,
+        grid: gridHelper,
+      })
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).replace(/[。.]$/, '')
       throw new Error(

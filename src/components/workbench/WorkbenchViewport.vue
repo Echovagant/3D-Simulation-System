@@ -2,6 +2,7 @@
   <section class="wb-viewport" aria-label="3D 视口">
     <div class="viewport-head">
       <h3 class="viewport-title">3D 视口</h3>
+      <EnvironmentPresetSelector v-model="preset" v-model:gridVisible="gridVisible" />
       <span class="viewport-meta">{{ metaLabel }}</span>
     </div>
     <div class="viewport-stage">
@@ -47,6 +48,7 @@ import { RENDER_POWER_PREFERENCE } from '@/config/rendering'
 import { boundsFromPoints, fitCameraToContent } from '@/config/sceneFraming'
 import { SCENE_PRESENTATION, MATERIAL_PRESETS, applySceneAtmosphere } from '@/config/scenePresentation'
 import { enhanceViewport, type ViewportEnhancement } from '@/utils/viewportEnhancement'
+import EnvironmentPresetSelector from '@/components/common/EnvironmentPresetSelector.vue'
 import type { GymObservation } from '@/services/api/gymWorkbench'
 import type { TrailPoint } from '@/services/gym/stepTrace'
 import type { ViewportHud } from '@/stores/gymWorkbenchStore'
@@ -76,6 +78,9 @@ const props = defineProps<{
 
 const host = ref<HTMLElement | null>(null)
 const unsupported = ref(false)
+/** 环境预设与网格开关（默认中性、网格关闭，需要时再开） */
+const preset = ref('neutral')
+const gridVisible = ref(false)
 
 const model = computed<ViewportModel>(() => buildViewportModel(props.scene, props.observation))
 
@@ -380,7 +385,8 @@ const init = async (): Promise<void> => {
   const rim = new THREE.DirectionalLight(SCENE_PRESENTATION.rimLight, SCENE_PRESENTATION.rimIntensity)
   rim.position.set(-6, 20, -26)
   threeScene.add(rim)
-  threeScene.add(new THREE.GridHelper(24, 24, 0x6f7c8c, 0x39414f))
+  const gridHelper = new THREE.GridHelper(24, 24, 0x6f7c8c, 0x39414f)
+  threeScene.add(gridHelper)
   // 可见地面：只有 GridHelper 时物体像悬浮在空里，补一块与编辑器同口径的地面，
   // 目标环与轨迹线才有明确的空间参照（地面略低于网格，避免 z-fighting）
   const ground = new THREE.Mesh(
@@ -395,7 +401,13 @@ const init = async (): Promise<void> => {
   targetGroup = new THREE.Group()
   threeScene.add(objectGroup, targetGroup)
   // 统一接入环境反射（PMREM/RoomEnvironment）与 SMAA；质量档位默认 medium
-  enhancement = await enhanceViewport(renderer, threeScene, camera, { quality: 'medium' })
+  enhancement = await enhanceViewport(renderer, threeScene, camera, {
+    quality: 'medium',
+    preset: 'neutral',
+    worldSize: 24,
+    ground,
+    grid: gridHelper,
+  })
   rebuildModel()
   rebuildTrail()
   resize()
@@ -424,6 +436,8 @@ onMounted(() => {
 
 watch(model, rebuildModel, { deep: true })
 watch(() => props.trail, rebuildTrail, { deep: true })
+watch(preset, (value) => enhancement?.setPreset(value))
+watch(gridVisible, (value) => enhancement?.setGridVisible(value))
 
 onBeforeUnmount(() => {
   window.cancelAnimationFrame(frameId)

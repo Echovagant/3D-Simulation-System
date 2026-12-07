@@ -91,7 +91,7 @@ export const fitCameraToContent = (
   options?: { padding?: number; direction?: { x: number; y: number; z: number } },
 ): SceneFraming => {
   if (!bounds) return fallback
-  const padding = options?.padding ?? 1.35
+  const padding = options?.padding ?? 1.2
   const direction = options?.direction ?? { x: 1, y: 0.78, z: 1 }
   const length = Math.hypot(direction.x, direction.y, direction.z) || 1
   const unit = { x: direction.x / length, y: direction.y / length, z: direction.z / length }

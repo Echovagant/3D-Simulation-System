@@ -11,6 +11,7 @@ import {
   type RenderQualityLevel,
 } from '@/config/renderQuality'
 import { applyEnvironmentMap, type EnvironmentMapOptions } from './environmentMap'
+import { applySceneEnvironmentPreset } from './sceneEnvironmentPresetApply'
 import {
   createPostprocessing,
   type PostprocessingOptions,
@@ -20,6 +21,14 @@ export interface ViewportEnhancementOptions {
   quality?: RenderQualityLevel
   environment?: EnvironmentMapOptions
   postprocessing?: PostprocessingOptions
+  /** 环境预设：neutral / sunny / dawn / dusk / rain / snow，默认 neutral */
+  preset?: string
+  /** 场地边长，用于雾距换算 */
+  worldSize?: number
+  /** 地面与网格：预设会写地面颜色/粗糙度，网格可关 */
+  ground?: THREE.Mesh | null
+  grid?: THREE.Object3D | null
+  gridVisible?: boolean
 }
 
 export interface ViewportEnhancement {
@@ -27,6 +36,10 @@ export interface ViewportEnhancement {
   setSize: (width: number, height: number) => void
   /** 运行时切换档位：只切后处理与 DPR 口径；环境反射的重建由调用方决定 */
   setQuality: (level: RenderQualityLevel) => void
+  /** 运行时切换环境预设（背景/雾/灯光/地面/网格） */
+  setPreset: (presetId: string) => void
+  /** 网格开关 */
+  setGridVisible: (visible: boolean) => void
   dispose: () => void
 }
 
@@ -37,6 +50,20 @@ export const enhanceViewport = async (
   options: ViewportEnhancementOptions = {},
 ): Promise<ViewportEnhancement> => {
   const preset = RENDER_QUALITY_PRESETS[options.quality ?? DEFAULT_RENDER_QUALITY]
+  const worldSize = options.worldSize ?? 40
+  let currentPreset = options.preset ?? 'neutral'
+  let gridVisible = options.gridVisible ?? false
+
+  const applyPreset = (): void => {
+    applySceneEnvironmentPreset(scene, currentPreset, {
+      worldSize,
+      ground: options.ground,
+      grid: options.grid,
+      gridVisible,
+    })
+  }
+  applyPreset()
+
   const cleanupEnvironment = await applyEnvironmentMap(scene, renderer, {
     enabled: preset.environment,
     ...options.environment,
@@ -53,6 +80,14 @@ export const enhanceViewport = async (
     setQuality: (level) => {
       const next = RENDER_QUALITY_PRESETS[level]
       post.setOptions({ smaa: next.smaa, ssao: next.ssao })
+    },
+    setPreset: (presetId) => {
+      currentPreset = presetId
+      applyPreset()
+    },
+    setGridVisible: (visible) => {
+      gridVisible = visible
+      applyPreset()
     },
     dispose: () => {
       cleanupEnvironment()
