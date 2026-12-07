@@ -44,6 +44,7 @@ describe('useRenderer 的容器尺寸监听', () => {
   let resizeCallback: ResizeObserverCallback | null = null
 
   beforeEach(() => {
+    vi.useFakeTimers()
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -54,11 +55,6 @@ describe('useRenderer 的容器尺寸监听', () => {
         disconnect() {}
       },
     )
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      callback(0)
-      return 1
-    })
-    vi.stubGlobal('cancelAnimationFrame', () => {})
     setSize.mockClear()
     updateProjectionMatrix.mockClear()
     mockRenderer.value = null
@@ -84,6 +80,10 @@ describe('useRenderer 的容器尺寸监听', () => {
     expect(resizeCallback).toBeTruthy()
     Object.defineProperty(host, 'clientWidth', { configurable: true, value: 1000 })
     resizeCallback?.([], {} as ResizeObserver)
+    // 防抖：过渡期间不立即 setSize，220ms 稳定后才精确对齐
+    await vi.advanceTimersByTimeAsync(100)
+    expect(setSize).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(150)
     await nextTick()
 
     expect(setSize).toHaveBeenCalledWith(1000, 600, false)
@@ -94,6 +94,7 @@ describe('useRenderer 的容器尺寸监听', () => {
     setSize.mockClear()
     updateProjectionMatrix.mockClear()
     resizeCallback?.([], {} as ResizeObserver)
+    await vi.advanceTimersByTimeAsync(250)
     await nextTick()
     expect(setSize).not.toHaveBeenCalled()
     expect(updateProjectionMatrix).not.toHaveBeenCalled()

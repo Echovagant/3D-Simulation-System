@@ -18,7 +18,7 @@ export interface RendererInstance {
 export function useRenderer(): RendererInstance {
   const { renderer, camera, initRenderer: initThreeRenderer } = useThree()
   let resizeObserver: ResizeObserver | null = null
-  let resizeFrame = 0
+  let resizeDebounce: number | null = null
   let lastWidth = -1
   let lastHeight = -1
 
@@ -33,16 +33,17 @@ export function useRenderer(): RendererInstance {
     lastHeight = container.clientHeight
 
     // 容器级尺寸监听：抽屉导航展开/收起只改容器宽度，**不触发 window resize**。
-    // 只监听 window 的话，画面会被 CSS 拉伸而 camera.aspect 仍停留在旧值。
+    // 但过渡期间宽度每帧都在变，每帧 setSize 会反复清空 drawing buffer → 肉眼可见闪烁。
+    // 与仿真实验室同一口径：过渡期间 canvas 由 CSS 平滑拉伸，防抖到尺寸稳定后
+    // 再一次性精确对齐（220ms 无变化才算稳定）。
     resizeObserver?.disconnect()
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
-        // 连续变化（导航宽度过渡）合到下一帧，尺寸没变就不重设 drawing buffer
-        if (resizeFrame) return
-        resizeFrame = requestAnimationFrame(() => {
-          resizeFrame = 0
+        if (resizeDebounce !== null) window.clearTimeout(resizeDebounce)
+        resizeDebounce = window.setTimeout(() => {
+          resizeDebounce = null
           handleResize()
-        })
+        }, 220)
       })
       resizeObserver.observe(container)
     }
@@ -76,8 +77,8 @@ export function useRenderer(): RendererInstance {
     window.removeEventListener('resize', handleResize)
     resizeObserver?.disconnect()
     resizeObserver = null
-    if (resizeFrame) cancelAnimationFrame(resizeFrame)
-    resizeFrame = 0
+    if (resizeDebounce !== null) window.clearTimeout(resizeDebounce)
+    resizeDebounce = null
   })
 
   return { renderer, initRenderer, handleResize }

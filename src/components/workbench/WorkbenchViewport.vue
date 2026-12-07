@@ -92,10 +92,10 @@ let objectGroup: THREE.Group | null = null
 let targetGroup: THREE.Group | null = null
 let trailLine: THREE.Line | null = null
 let frameId = 0
-let resizeFrame = 0
-let resizeObserver: ResizeObserver | null = null
+let resizeDebounce: number | null = null
 let lastWidth = 0
 let lastHeight = 0
+let resizeObserver: ResizeObserver | null = null
 // 按 uuid 复用 Mesh：轮询/回看时只更新位置与状态，不每次 dispose 重建整组
 const objectMeshes = new Map<string, THREE.Mesh>()
 const targetMeshes = new Map<string, THREE.Mesh>()
@@ -287,10 +287,17 @@ const resize = (): void => {
   camera.updateProjectionMatrix()
 }
 
-/** 观察回调只排到下一帧再量，避免在回调内同步触发布局变化 */
+/**
+ * 尺寸变化防抖到稳定后再精确对齐：抽屉展开/收起是 CSS 过渡，宽度每帧都在变，
+ * 每帧 setSize 会反复清空 drawing buffer（肉眼可见闪烁）。过渡期间 canvas 由
+ * CSS 平滑拉伸显示，220ms 无变化后再一次性对齐——与仿真实验室同一口径。
+ */
 const scheduleResize = (): void => {
-  window.cancelAnimationFrame(resizeFrame)
-  resizeFrame = window.requestAnimationFrame(resize)
+  if (resizeDebounce !== null) window.clearTimeout(resizeDebounce)
+  resizeDebounce = window.setTimeout(() => {
+    resizeDebounce = null
+    resize()
+  }, 220)
 }
 
 const init = (): void => {
@@ -411,7 +418,8 @@ watch(() => props.trail, rebuildTrail, { deep: true })
 
 onBeforeUnmount(() => {
   window.cancelAnimationFrame(frameId)
-  window.cancelAnimationFrame(resizeFrame)
+  if (resizeDebounce !== null) window.clearTimeout(resizeDebounce)
+  resizeDebounce = null
   resizeObserver?.disconnect()
   window.removeEventListener('resize', scheduleResize)
   controls?.dispose()
